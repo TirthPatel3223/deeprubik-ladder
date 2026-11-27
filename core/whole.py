@@ -441,6 +441,115 @@ def _default_device() -> str:
     return "cuda" if torch.cuda.is_available() and torch.cuda.device_count() > 0 else "cpu"
 
 
+class PhaseSampler:
+    """Training states by stratified walks (module docstring), for any phased dynamics with ``TorchWhole``'s
+    interface: ``tq`` (``step``, ``goal``, ``goal_batch``), ``wp`` (its phases and mask), ``K``, ``n_slots``, ``ids``,
+    ``walk_ids``, ``walk_inv`` and ``phase``. Slots 0 .. n_slots of a state are the whole feature vector; a state may
+    carry more columns after them (core/tokens.py's ``TorchPair`` appends the visible state). The walk lengths and the
+    phase weights are read from, and measured into, ``cfg`` (a ``WholeConfig``)."""
+
+    def __init__(self, tw, cfg: "WholeConfig", log: Callable[[str], None]) -> None:
+        self.tw = tw
+        self.cfg = cfg
+        self.log = log
+        self.device = tw.device
+
+    @torch.no_grad()
+    def walk(self, states: torch.Tensor, k: int, lengths: torch.Tensor) -> torch.Tensor:
+        """Random walks with rung k's own actions, ``lengths[i]`` actions for state i, never undoing the last one."""
+        tw = self.tw
+        n = states.shape[0]
+        n_act = tw.walk_ids[k].shape[0]
+        last = torch.full((n,), -1, dtype=torch.long, device=self.device)
+        for t in range(int(lengths.max()) if n else 0):
+            pos = torch.randint(0, n_act, (n,), device=self.device)
+            undo = (last >= 0) & (pos == tw.walk_inv[k][last.clamp(min=0)])
+            pos = torch.where(undo, (pos + 1) % n_act, pos)
+            active = t < lengths
+            nxt = tw.tq.step(states, tw.walk_ids[k][pos])
+            states = torch.where(active[:, None], nxt, states)
+            last = torch.where(active, pos, last)
+        return states
+
+    @torch.no_grad()
+    def excursions(self, states: torch.Tensor) -> torch.Tensor:
+        """A share ``excursion_share`` of the states gets 1 .. ``excursion_max`` random actions allowed in its phase,
+        so that with a looser mask the network has seen the states the search can step into."""
+        cfg = self.cfg
+        if cfg.excursion_share <= 0 or self.tw.wp.mask == "rung":
+            return states
+        tw = self.tw
+        pick = torch.rand(states.shape[0], device=self.device) < cfg.excursion_share
+        left = torch.where(pick, torch.randint(1, cfg.excursion_max + 1, (states.shape[0],), device=self.device),
+                           torch.zeros(states.shape[0], dtype=torch.long, device=self.device))
+        for _ in range(cfg.excursion_max):
+            ph = tw.phase(states)
+            for k in range(tw.K):
+                rows = torch.nonzero((ph == k) & (left > 0)).reshape(-1)
+                if rows.shape[0]:
+                    a = tw.ids[k][torch.randint(0, tw.ids[k].shape[0], (rows.shape[0],), device=self.device)]
+                    states[rows] = tw.tq.step(states[rows], a)
+            left = left - 1
+        return states
+
+    @torch.no_grad()
+    def match_curve(self, k: int, lo: int, hi: int, n_walks: int = 4096, max_len: int = 600) -> np.ndarray:
+        """Fraction of slots lo:hi at their goal value after 1 .. max_len random actions of rung k from the goal."""
+        tw = self.tw
+        states = tw.tq.goal_batch(n_walks)
+        goal = tw.tq.goal[lo:hi]
+        n_act = tw.walk_ids[k].shape[0]
+        last = torch.full((n_walks,), -1, dtype=torch.long, device=self.device)
+        out = np.empty(max_len)
+        for t in range(max_len):
+            pos = torch.randint(0, n_act, (n_walks,), device=self.device)
+            undo = (last >= 0) & (pos == tw.walk_inv[k][last.clamp(min=0)])
+            pos = torch.where(undo, (pos + 1) % n_act, pos)
+            states = tw.tq.step(states, tw.walk_ids[k][pos])
+            last = pos
+            out[t] = float((states[:, lo:hi] == goal).float().mean())
+        return out
+
+    def measure_walks(self) -> None:
+        """Walk lengths from mixing measurements, as the autopilot chooses them: D_k = 3.5 x the mixing length of
+        phase k's actions on rung k's own slots, and the mixing walk = 3.5 x their mixing length on the slots of
+        rung k and every later rung."""
+        cfg = self.cfg
+        depths, mixes = [], []
+        end = self.tw.n_slots
+        for k, p in enumerate(self.tw.wp.phases):
+            own = mixing_length(self.match_curve(k, p.start, p.stop))
+            later = mixing_length(self.match_curve(k, p.start, end))
+            depths.append(int(min(cfg.walk_cap, max(cfg.walk_min, round(cfg.walk_factor * own)))))
+            mixes.append(int(min(cfg.walk_cap, max(cfg.walk_min, round(cfg.walk_factor * later)))))
+            self.log(f"  phase {k} [{p.name}]: {len(p.actions)} actions, mixes its own slots in {own} and the "
+                     f"later ones in {later}; walks up to {depths[-1]}, mixing walk {mixes[-1]}")
+        cfg.depths, cfg.mix_walks = tuple(depths), tuple(mixes)
+
+    def mixed_unsolved(self, k: int, tail: int = 100) -> float:
+        """Fraction of rung k's slots not at their goal value once rung k's own walks have mixed it."""
+        p = self.tw.wp.phases[k]
+        return float(1.0 - self.match_curve(k, p.start, p.stop)[-tail:].mean())
+
+    @torch.no_grad()
+    def sample(self, n: int) -> torch.Tensor:
+        """Training states by stratified walks (module docstring)."""
+        cfg = self.cfg
+        K = self.tw.K
+        counts = np.random.multinomial(n, np.asarray(cfg.phase_weights) / np.sum(cfg.phase_weights))
+        parts = []
+        for k, m in enumerate(counts.tolist()):
+            if m == 0:
+                continue
+            x = self.tw.tq.goal_batch(m)
+            if k + 1 < K:
+                x = self.walk(x, k + 1, torch.full((m,), cfg.mix_walks[k + 1], device=self.device))
+            x = self.walk(x, k, torch.randint(0, cfg.depths[k] + 1, (m,), device=self.device))
+            parts.append(x)
+        states = self.excursions(torch.cat(parts))
+        return states[torch.randperm(states.shape[0], device=self.device)]
+
+
 class WholeValue:
     """The whole puzzle's value network, its training, and search with it."""
 
@@ -471,6 +580,7 @@ class WholeValue:
         self._fused: dict[int, tuple] = {}             # id(network) -> (version, fused inference copy or None)
         self.search_budget: float | None = None         # children per beam state per step (phased_beam_search)
         self.fingerprint = wp.fingerprint()
+        self.sampler = PhaseSampler(self.tw, self.cfg, self.log)
         if not self.cfg.depths or not self.cfg.mix_walks:
             self.measure_walks()
         if self.cfg.baseline == "smooth" and not self.cfg.mixed_unsolved:
@@ -480,101 +590,24 @@ class WholeValue:
             self.cfg.phase_weights = tuple((d / d.sum()).tolist())
         self.baseline = TorchBaseline(self.cfg.baseline, self.cfg.rung_costs, self.tw, self.cfg.mixed_unsolved)
 
-    # -- walks ---------------------------------------------------------------------------------------------
-    @torch.no_grad()
+    # -- walks (core.whole.PhaseSampler) -------------------------------------------------------------------
     def _walk(self, states: torch.Tensor, k: int, lengths: torch.Tensor) -> torch.Tensor:
-        """Random walks with rung k's own actions, ``lengths[i]`` actions for state i, never undoing the last one."""
-        tw = self.tw
-        n = states.shape[0]
-        n_act = tw.walk_ids[k].shape[0]
-        last = torch.full((n,), -1, dtype=torch.long, device=self.device)
-        for t in range(int(lengths.max()) if n else 0):
-            pos = torch.randint(0, n_act, (n,), device=self.device)
-            undo = (last >= 0) & (pos == tw.walk_inv[k][last.clamp(min=0)])
-            pos = torch.where(undo, (pos + 1) % n_act, pos)
-            active = t < lengths
-            nxt = tw.tq.step(states, tw.walk_ids[k][pos])
-            states = torch.where(active[:, None], nxt, states)
-            last = torch.where(active, pos, last)
-        return states
+        return self.sampler.walk(states, k, lengths)
 
-    @torch.no_grad()
     def _excursions(self, states: torch.Tensor) -> torch.Tensor:
-        """A share ``excursion_share`` of the states gets 1 .. ``excursion_max`` random actions allowed in its phase,
-        so that with a looser mask the network has seen the states the search can step into."""
-        cfg = self.cfg
-        if cfg.excursion_share <= 0 or self.wp.mask == "rung":
-            return states
-        tw = self.tw
-        pick = torch.rand(states.shape[0], device=self.device) < cfg.excursion_share
-        left = torch.where(pick, torch.randint(1, cfg.excursion_max + 1, (states.shape[0],), device=self.device),
-                           torch.zeros(states.shape[0], dtype=torch.long, device=self.device))
-        for _ in range(cfg.excursion_max):
-            ph = tw.phase(states)
-            for k in range(tw.K):
-                rows = torch.nonzero((ph == k) & (left > 0)).reshape(-1)
-                if rows.shape[0]:
-                    a = tw.ids[k][torch.randint(0, tw.ids[k].shape[0], (rows.shape[0],), device=self.device)]
-                    states[rows] = tw.tq.step(states[rows], a)
-            left = left - 1
-        return states
+        return self.sampler.excursions(states)
 
-    @torch.no_grad()
     def _match_curve(self, k: int, lo: int, hi: int, n_walks: int = 4096, max_len: int = 600) -> np.ndarray:
-        """Fraction of slots lo:hi at their goal value after 1 .. max_len random actions of rung k from the goal."""
-        tw = self.tw
-        states = tw.tq.goal_batch(n_walks)
-        goal = tw.tq.goal[lo:hi]
-        n_act = tw.walk_ids[k].shape[0]
-        last = torch.full((n_walks,), -1, dtype=torch.long, device=self.device)
-        out = np.empty(max_len)
-        for t in range(max_len):
-            pos = torch.randint(0, n_act, (n_walks,), device=self.device)
-            undo = (last >= 0) & (pos == tw.walk_inv[k][last.clamp(min=0)])
-            pos = torch.where(undo, (pos + 1) % n_act, pos)
-            states = tw.tq.step(states, tw.walk_ids[k][pos])
-            last = pos
-            out[t] = float((states[:, lo:hi] == goal).float().mean())
-        return out
+        return self.sampler.match_curve(k, lo, hi, n_walks=n_walks, max_len=max_len)
 
     def measure_walks(self) -> None:
-        """Walk lengths from mixing measurements, as the autopilot chooses them: D_k = 3.5 x the mixing length of
-        phase k's actions on rung k's own slots, and the mixing walk = 3.5 x their mixing length on the slots of
-        rung k and every later rung."""
-        cfg = self.cfg
-        depths, mixes = [], []
-        end = self.tw.n_slots
-        for k, p in enumerate(self.wp.phases):
-            own = mixing_length(self._match_curve(k, p.start, p.stop))
-            later = mixing_length(self._match_curve(k, p.start, end))
-            depths.append(int(min(cfg.walk_cap, max(cfg.walk_min, round(cfg.walk_factor * own)))))
-            mixes.append(int(min(cfg.walk_cap, max(cfg.walk_min, round(cfg.walk_factor * later)))))
-            self.log(f"  phase {k} [{p.name}]: {len(p.actions)} actions, mixes its own slots in {own} and the "
-                     f"later ones in {later}; walks up to {depths[-1]}, mixing walk {mixes[-1]}")
-        cfg.depths, cfg.mix_walks = tuple(depths), tuple(mixes)
+        self.sampler.measure_walks()
 
     def _mixed_unsolved(self, k: int, tail: int = 100) -> float:
-        """Fraction of rung k's slots not at their goal value once rung k's own walks have mixed it."""
-        p = self.wp.phases[k]
-        return float(1.0 - self._match_curve(k, p.start, p.stop)[-tail:].mean())
+        return self.sampler.mixed_unsolved(k, tail=tail)
 
-    @torch.no_grad()
     def sample(self, n: int) -> torch.Tensor:
-        """Training states by stratified walks (module docstring)."""
-        cfg = self.cfg
-        K = self.tw.K
-        counts = np.random.multinomial(n, np.asarray(cfg.phase_weights) / np.sum(cfg.phase_weights))
-        parts = []
-        for k, m in enumerate(counts.tolist()):
-            if m == 0:
-                continue
-            x = self.tw.tq.goal_batch(m)
-            if k + 1 < K:
-                x = self._walk(x, k + 1, torch.full((m,), cfg.mix_walks[k + 1], device=self.device))
-            x = self._walk(x, k, torch.randint(0, cfg.depths[k] + 1, (m,), device=self.device))
-            parts.append(x)
-        states = self._excursions(torch.cat(parts))
-        return states[torch.randperm(states.shape[0], device=self.device)]
+        return self.sampler.sample(n)
 
     # -- values ----------------------------------------------------------------------------------------------
     def _fast(self, net: torch.nn.Module) -> torch.nn.Module | None:
