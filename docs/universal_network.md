@@ -253,6 +253,45 @@ A state is one uint8 row, [quotient S | visible D].
     targets averaged 18-19. The default is now the least target among the online network's top 4 children.
     That is a minimum over 4 values, not over hundreds, which was the Maltese's downward drift.
   - This trade-off between upward and downward bias is the thing to watch in Gate B.
+- **Gate A, partial** `[measured: python scripts/probe_qhead.py --puzzle tangram_extreme --teacher
+  data/whole/tangram_extreme/learned_gated.best.pt --minutes 60 --d 192 --layers 4 ... --tag gateA;
+  data/universal/probe/tangram_extreme/gateA.log]`.
+  - The job was stopped for low system memory during its evaluation; the cause is the next item. The student,
+    `gateA.pt`, had been saved, so `--load gateA.pt` re-runs the rest.
+  - Setup: a 1.86 M-parameter student (d 192, 4 layers), distilled for 60 minutes (19,629 steps), with its loss
+    still falling.
+  - Diagnostics on held-out states the teacher's search visits (regret = steps lost per decision):
+
+    | Phase | Actions | Q head | Student's V on every child |
+    |---|---|---|---|
+    | frame | 7 | regret 0.71 | regret 0.59 |
+    | large | 163 | regret 2.7, recall@8 0.32 | regret 2.3, recall@8 0.45 |
+
+  - Searches on the 16 test states, beam 4,096:
+
+    | Search | Solved | Mean steps | Time per state |
+    |---|---|---|---|
+    | Teacher | 16/16 | 78.3 | 6.3 s |
+    | Q head, kappa 1 | 16/16 | 93.4 | 10.2 s |
+    | Q head, kappa 2 | 16/16 | 90.6 | 28.1 s |
+
+    The kappa 4 and V-on-every-child searches did not run.
+  - **Gate A fails on length.** Every state is solved, at the ladder's own length (90.0), but 12 steps behind the
+    teacher; the pass criterion allowed 3.
+  - **The one-pass Q head is not the main loss.** It ranks children almost as well as valuing every child with
+    the same network (regret 2.7 against 2.3), with one forward pass per parent instead of 163.
+  - **The student itself is imprecise where the actions are many.** It has 1.86 M parameters against the
+    teacher's 8.6 M, and it was still learning.
+  - Next: a larger student trained longer, before any RL.
+- **Memory incident (2026-11-27).**
+  - `scripts/prepare_corpus.py`, run with the GPU hidden, built exact tables in NumPy and reached 13 GB of RAM.
+    With the probe running too, the machine came close to running out of memory, and Claude Code stopped both
+    jobs.
+  - On Windows their Python processes kept running and had to be stopped by hand.
+  - Build corpus tables on the GPU, or lower `table_budget` for CPU runs.
+  - Do not filter a training log through `grep` without `--line-buffered`: Gate A's log was empty until its
+    pipe closed.
+  - 13 of the 30 selected corpus puzzles have ladders. The script skips those when it is run again.
 - **The corpus** `[measured: tools/pg_export/export.mjs --named --grid; python scripts/build_corpus.py --orders 80
   --max-stickers 400; data/corpus/manifest.json]`.
   - Exported: the 72 named PuzzleGeometry puzzles and 135 generated "solid + cut type + depth" descriptions.
