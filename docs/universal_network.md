@@ -253,6 +253,20 @@ A state is one uint8 row, [quotient S | visible D].
     targets averaged 18-19. The default is now the least target among the online network's top 4 children.
     That is a minimum over 4 values, not over hundreds, which was the Maltese's downward drift.
   - This trade-off between upward and downward bias is the thing to watch in Gate B.
+- **The corpus** `[measured: tools/pg_export/export.mjs --named --grid; python scripts/build_corpus.py --orders 80
+  --max-stickers 400; data/corpus/manifest.json]`.
+  - Exported: the 72 named PuzzleGeometry puzzles and 135 generated "solid + cut type + depth" descriptions.
+  - 207 files; 161 compile and pass the checks of `core/geometry.py` (no move cuts a piece, orders, inverses);
+    46 were skipped as larger than 400 stickers; none failed.
+  - Deduplicating by invariants (positions, moves, orbit sizes, Cayley-ball sizes to depth 3, group order) leaves
+    **92 unique puzzles in 20 families** (solid x cut types).
+  - 42 of them have at most 100 positions and at least 10^4 states.
+  - The group orders match the published counts exactly for the 2x2x2, 3x3x3, Skewb, Pyraminx (with tips) and
+    Megaminx.
+  - The exporter fixes one reference piece. Without that, a block move that turns the centres would make all 24
+    reorientations of the goal into goals.
+  - PuzzleGeometry turns each axis by the solid's own symmetry. Its Pyramorphix is therefore the half-turn-only
+    version, 24 states, which is filtered out as too small.
 
 ## Sources
 
