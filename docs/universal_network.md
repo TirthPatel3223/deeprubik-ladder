@@ -151,6 +151,14 @@ A state is one uint8 row, [quotient S | visible D].
 
 ### 3.4 Search
 
+**Only the network solves** (the user's direction, 2026-11-27). `core.token_q.TokenSolver` uses the token network
+and the phased search, and nothing else.
+- There is no table and no fall-back to the ladder's solver.
+- From the ladder the network takes its macros (the actions) and its phases, applied as masks in training and in
+  search. The masks are what made one network work on the Tangram (`docs/one_network.md`).
+- Exact tables appear only while a ladder is designed. There the designer measures candidate rungs with them and
+  harvests macros from them. They are never consulted when a puzzle is solved.
+
 `whole.py`'s phased beam search, with every child still materialised.
 - Stepping is cheap, and it keeps the goal test, duplicate detection and the cheaper-path rule exact.
 - Only the valuing changes: each beam state gets one forward pass, whose Q scores rank all its children.
