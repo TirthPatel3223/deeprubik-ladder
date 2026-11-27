@@ -24,7 +24,8 @@ on scrambles of their own (seed 11).
 - B, the student's V on every child, on fewer states, since it values every child;
 - C, the student's Q head with kappa = 1, 2, 4.
 
-Everything is written to data/universal/probe/<puzzle>/<tag>.json, and the student to <tag>.pt.
+Everything is written to data/universal/probe/<puzzle>/<tag>.json, and the student to <tag>.pt. ``--load <tag>.pt``
+evaluates a saved student again without training it.
 """
 from __future__ import annotations
 
@@ -211,6 +212,7 @@ def main() -> None:
     ap.add_argument("--b-time", type=float, default=600.0)
     ap.add_argument("--test-states", type=int, default=16)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--load", default=None, help="evaluate this saved student instead of training one (its own size)")
     args = ap.parse_args()
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
@@ -256,15 +258,21 @@ def main() -> None:
     max_steps = int(max(200, 4 * sum(cfg.depths)))
     log(f"teacher {args.teacher}: baseline {cfg.baseline}, walks {cfg.depths}, mixing {cfg.mix_walks}")
 
-    net = TokenNet(TokenNetConfig(d=args.d, layers=args.layers, heads=args.heads, d_effect=args.d_effect,
-                                  hidden=args.hidden)).to(dev)
+    saved = torch.load(args.load, map_location=dev, weights_only=False) if args.load else None
+    net_cfg = (TokenNetConfig(**saved["config"]) if saved else
+               TokenNetConfig(d=args.d, layers=args.layers, heads=args.heads, d_effect=args.d_effect, hidden=args.hidden))
+    net = TokenNet(net_cfg).to(dev)
+    if saved:
+        net.load_state_dict(saved["net"])
+        log(f"loaded the student {args.load} ({saved.get('steps')} training steps); evaluating only")
     tv = TokenValue(net, tp, baseline)
     log(f"student: {sum(p.numel() for p in net.parameters()) / 1e6:.2f} M parameters, {asdict(net.cfg)}")
 
     # search-visited states: seed 11 for training, seed 7 held out for the diagnostics
     t0 = time.time()
-    train_search = search_states(tp, teacher, puzzle, 11, args.search_scrambles, args.search_keep, args.search_cap,
-                                 args.width, max_steps, args.time)
+    train_search = torch.empty(0) if saved else search_states(tp, teacher, puzzle, 11, args.search_scrambles,
+                                                              args.search_keep, args.search_cap, args.width,
+                                                              max_steps, args.time)
     eval_search = search_states(tp, teacher, puzzle, 7, 2, args.search_keep, 4 * args.eval_states, args.width,
                                 max_steps, args.time)
     search_pool = label(tp, teacher, train_search) if train_search.numel() else {}
@@ -274,9 +282,9 @@ def main() -> None:
 
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=0.01)
     t_start = time.time()
-    step, pool, pool_t = 0, None, -1e9
+    step, pool, pool_t = (int(saved.get("steps", 0)) if saved else 0), None, -1e9
     sums: dict[str, float] = {}
-    while time.time() - t_start < 60 * args.minutes:
+    while not saved and time.time() - t_start < 60 * args.minutes:
         if time.time() - pool_t > 60 * args.round_minutes:
             t0 = time.time()
             pool = merge(label(tp, teacher, sampler.sample(args.pool)), search_pool)
@@ -313,13 +321,15 @@ def main() -> None:
             log(f"  step {step:6d}  {(time.time() - t_start) / 60:5.1f} min  loss r {sums['r'] / 500:.4f}  "
                 f"centred {sums['centred'] / 500:.4f}  abs {sums['abs'] / 500:.4f}")
             sums = {}
-    log(f"trained {step} steps in {(time.time() - t_start) / 60:.1f} min")
+    if not saved:
+        log(f"trained {step} steps in {(time.time() - t_start) / 60:.1f} min")
 
     tag = args.tag or f"{args.d}x{args.layers}_{int(args.minutes)}min"
     out_dir = Path("data") / "universal" / "probe" / entry.name
     out_dir.mkdir(parents=True, exist_ok=True)
-    torch.save({"net": net.state_dict(), "config": asdict(net.cfg), "puzzle": entry.name, "teacher": args.teacher,
-                "steps": step}, out_dir / f"{tag}.pt")
+    if not saved:
+        torch.save({"net": net.state_dict(), "config": asdict(net.cfg), "puzzle": entry.name, "teacher": args.teacher,
+                    "steps": step}, out_dir / f"{tag}.pt")
 
     diag = diagnostics(tp, tv, eval_pool, args.eval_states)
     for k, row in diag.items():
