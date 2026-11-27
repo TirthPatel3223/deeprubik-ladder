@@ -80,6 +80,9 @@ def main() -> None:
     ap.add_argument("--itrs", type=int, default=64)
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--init", default=None, help="start from this multi-puzzle checkpoint (new puzzles start fresh)")
+    ap.add_argument("--stop-when-solved", action="store_true",
+                    help="stop at the first round in which every puzzle solves every test state, and record the minutes "
+                         "(the adaptation measure: --init a pretrained network on an unseen puzzle, against no --init)")
     ap.add_argument("--out", default="data/universal/multi/run.pt")
     args = ap.parse_args()
     dev = "cuda" if torch.cuda.is_available() and torch.cuda.device_count() > 0 else "cpu"
@@ -136,9 +139,15 @@ def main() -> None:
             + "; ".join(f"{n} {r['solved']:.0%} cost {r['mean_cost'] if r['mean_cost'] is None else round(r['mean_cost'], 1)}"
                         for n, r in tests.items()))
         trainer.save(out)
+        solved_all = all(r["solved"] >= 1.0 for r in tests.values())
+        if solved_all and record.get("minutes_to_solve_all") is None:
+            record["minutes_to_solve_all"] = round(record["train_seconds"] / 60, 1)
         record["log"] = lines[-300:]
         record_path.parent.mkdir(parents=True, exist_ok=True)
         record_path.write_text(json.dumps(record, indent=1))
+        if solved_all and args.stop_when_solved:
+            log(f"every puzzle solves every test state after {record['minutes_to_solve_all']} min: stopping")
+            break
 
 
 if __name__ == "__main__":
