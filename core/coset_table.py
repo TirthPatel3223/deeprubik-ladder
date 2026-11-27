@@ -235,7 +235,7 @@ def build_table_auto(q: Quotient, max_states: int = 60_000_000, log: Callable[[s
     try:
         import torch
 
-        if torch.cuda.is_available():
+        if torch.cuda.is_available() and torch.cuda.device_count() > 0:   # some builds report CUDA with no device
             return build_table_torch(q, "cuda", max_states=max_states, log=log)
     except ImportError:
         pass
