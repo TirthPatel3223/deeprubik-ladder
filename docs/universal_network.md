@@ -219,8 +219,29 @@ A state is one uint8 row, [quotient S | visible D].
 
 ## 6. Status
 
-- 2026-11-26: research, plan and decisions. The branch merges `bandaged-puzzles` and `reward-shaped-rl`. Work
-  starts with the token spec and the probe.
+- 2026-11-26: research, plan and decisions. The branch merges `bandaged-puzzles` and `reward-shaped-rl`.
+- 2026-11-27, the code exists and is checked:
+  - `core/tokens.py`, `core/token_net.py`, and Q-ranked search in `core/whole.py` (`child_score`, `rerank`).
+  - `tests/test_tokens.py` checks: coordinate maps and effects against the toy, Maltese and Tangram simulators;
+    each Maltese gear's colour glued to its counter; geometry features unchanged by rotations and reflections;
+    the network unchanged by renumbering tokens or recolouring; and the search ranking by exact scores is
+    optimal.
+  - The stratified sampler is now `core.whole.PhaseSampler`, and `tests/test_whole.py` still passes.
+- **Gate 0** `[measured: python scripts/probe_qhead.py --puzzle toy --ladder table --teacher exact --minutes 3
+  --d 64 --layers 3 --heads 4 --d-effect 16 --hidden 64 ... --tag gate0; data/universal/probe/toy/gate0.json]`.
+  - Setup: a 0.16 M-parameter student, distilled from the exact cost-to-go for 3 minutes, beam 256, on the 16
+    test states (exact optimum 12.56).
+
+    | Search | Mean cost |
+    |---|---|
+    | Teacher | 12.56 (optimal) |
+    | Student Q, kappa 1 | 13.56 |
+    | Student Q, kappa 2 | 12.94 |
+    | Student Q, kappa 4 | 12.94 |
+
+  - The student's V on every child gave 12.75 on 8 states, where the teacher gave 12.5.
+  - Every search solved every state. With kappa 1 the Q head is one move off optimal on average, the limit of
+    the `tests/test_whole.py` criterion. Re-valuing the 2 x width best children closes most of the gap.
 
 ## Sources
 
