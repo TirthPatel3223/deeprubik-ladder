@@ -22,7 +22,7 @@ from typing import Callable
 
 from core.gather_engine import GatherPuzzle
 from core.harvest import WordAlgebra
-from core.notation import Notation, PlainNotation, face_turns, steps, turns
+from core.notation import Notation, PartialNotation, PlainNotation, face_turns, steps, turns
 
 LADDER_ROOT = Path("data/ladders")
 
@@ -105,6 +105,24 @@ def _tangram_ladders(variant: str) -> Callable[[], dict]:
     return ladders
 
 
+def _curvy_build(name: str) -> Callable[[], GatherPuzzle]:
+    """A jumbling puzzle compiled from the 3D model's shape-graph export (``puzzles/curvy/puzzle.py``). Raises
+    ``core.partial_io.ExportMissing`` when the export is not on this machine."""
+    def build():
+        from puzzles.curvy.puzzle import build_curvy_puzzle
+        return build_curvy_puzzle(name)
+    return build
+
+
+def _curvy_notation(name: str) -> Callable[[WordAlgebra], Notation]:
+    """Moves written as made, by the simulator's tokens; the word algebra it is given is ignored (it belongs to
+    the home-shape puzzle the solver works on, not to the physical moves)."""
+    def notation(_alg: WordAlgebra | None = None) -> Notation:
+        from puzzles.curvy.puzzle import NOTATION_LEGEND, build_curvy_puzzle
+        return PartialNotation(build_curvy_puzzle(name), legend=NOTATION_LEGEND)
+    return notation
+
+
 PUZZLES: dict[str, PuzzleEntry] = {
     "maltese": PuzzleEntry("maltese", "Maltese Gear Cube", _maltese_build, _maltese_ladders, _maltese_notation,
                            legacy_cache=True),
@@ -116,6 +134,11 @@ PUZZLES: dict[str, PuzzleEntry] = {
                                     scramble_len=100, geometry_variant="original"),
     "toy": PuzzleEntry("toy", "two-face corners (test puzzle)", _toy_build, _toy_ladders, _maltese_notation,
                        default_ladder="table", scramble_len=50),
+    # jumbling puzzles: no hand-made ladder, the pipeline designs one (scripts/auto.py)
+    "curvy_copter": PuzzleEntry("curvy_copter", "Curvy Copter", _curvy_build("curvy_copter"), lambda: {},
+                                _curvy_notation("curvy_copter"), default_ladder="auto"),
+    "curvy_copter_plus": PuzzleEntry("curvy_copter_plus", "Curvy Copter Plus", _curvy_build("curvy_copter_plus"),
+                                     lambda: {}, _curvy_notation("curvy_copter_plus"), default_ladder="auto"),
 }
 
 
@@ -127,10 +150,21 @@ def get_puzzle(name: str) -> PuzzleEntry:
 
 
 def file_entry(puzzle: GatherPuzzle, title: str | None = None) -> PuzzleEntry:
-    """An entry for a puzzle read from a file: no hand-written ladders, notation by move name."""
+    """An entry for a puzzle read from a file: no hand-written ladders, notation by move name.
+
+    A bandaged or jumbling puzzle (``core/partial.py``) gets ``PartialNotation``, which writes moves as
+    made; its ``notation`` ignores the word algebra it is given (that algebra belongs to the home-shape
+    puzzle the solver works on, not to the physical moves)."""
+    from core.partial import PartialPuzzle
+
     name = re.sub(r"[^A-Za-z0-9_.-]+", "_", puzzle.name).strip("_.") or "puzzle"
+    if isinstance(puzzle, PartialPuzzle):
+        def notation(_alg: WordAlgebra | None = None) -> Notation:
+            return PartialNotation(puzzle)
+    else:
+        notation = PlainNotation
     return PuzzleEntry(name=name, title=title or puzzle.name, build=lambda: puzzle, ladders=lambda: {},
-                       notation=PlainNotation, default_ladder="auto")
+                       notation=notation, default_ladder="auto")
 
 
 def add_puzzle_arguments(ap: argparse.ArgumentParser) -> None:

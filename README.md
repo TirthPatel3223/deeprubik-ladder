@@ -14,6 +14,14 @@ The second is the DaYan Tangram Cube Extreme (4.75×10^28 states), whose move ta
 by hand: they are compiled from the puzzle's 3D model (`core/geometry.py`, `docs/tangram.md`). The
 same route works for any puzzle whose moves are always legal.
 
+Bandaged and jumbling puzzles, where a move is legal only in some states but can always be undone, are
+reduced first to a shape graph and an ordinary puzzle whose moves are loops. The pipeline finds the loops
+itself and proves that they generate everything (`core/partial.py`, `core/groupoid.py`, `docs/bandaged.md`).
+The first real one is Meffert's Curvy Copter, compiled from its 3D model. The pipeline's count of its
+cube-shape positions matches the published figure exactly, though it is never given that figure. Its
+sibling, the Curvy Copter Plus, has too many shapes for an exact table (`docs/bandaged.md`, section 5). The
+8-puzzle and a bandaged 2x2x2 check the method by brute force.
+
 Every solution is replayed on the reference simulator (the verified move tables) before it
 is reported.
 
@@ -114,15 +122,18 @@ all-table ladder that needs no training (about 4 minutes; about 138 steps). Ever
 | `core/perm_model.py`, `core/structure.py`, `core/discover.py` | Labelled model, structure discovery, rung ordering |
 | `core/harvest.py`, `core/quotient.py`, `core/coset_table.py`, `core/ladder.py` | Macros, quotient puzzles, exact tables, the ladder |
 | `core/nnet.py`, `core/davi.py`, `core/search.py` | Value network, coset value iteration, beam search |
-| `core/geometry.py` | Compiles a 3D model (stickers as frames in space, moves as rotations of regions) into a `GatherPuzzle` |
+| `core/geometry.py` | Compiles a 3D model (stickers as frames in space, moves as rotations of regions) into a `GatherPuzzle`, or into a `PartialPuzzle` when the model's moves can be blocked |
+| `core/partial.py`, `core/groupoid.py` | Puzzles whose moves can be blocked: legality, the shape graph, the loops at home and the proof that they generate the vertex group, the home-shape puzzle, and the solver for the full puzzle |
 | `core/puzzle_io.py` | Puzzles read from files (gather tables), inverses computed and checked |
+| `core/partial_io.py` | Reads and verifies a simulator's own shape-graph export (`puzzle-partial/1`) |
 | `core/auto.py`, `core/autotrain.py`, `core/acceptance.py` | The one-command driver, the training autopilot, the acceptance test |
 | `core/fingerprint.py` | Fingerprints that keep cache files from being reused for other inputs |
 | `core/notation.py` | Per-puzzle notation and length metrics |
 | `puzzles/registry.py` | Every puzzle the scripts know (`--puzzle`): tables, ladders, notation, cache paths |
 | `puzzles/maltese_gear/` | Verified move tables and the ladders for the Maltese Gear Cube |
 | `puzzles/tangram/` | The Tangram Cube Extreme and original: exported 3D geometry, and their ladders |
-| `puzzles/toy/` | A 29,160-state puzzle used to check everything against brute force |
+| `puzzles/curvy/` | The Curvy Copter and Curvy Copter Plus, jumbling puzzles compiled from their simulator's shape-graph export |
+| `puzzles/toy/` | A 29,160-state puzzle used to check everything against brute force, the 8-puzzle and a bandaged 2x2x2 (puzzles whose moves can be blocked) |
 | `scripts/` | `auto.py` (everything), `accept.py`, `build_ladder.py`, `train_rung.py`, `solve.py`, `analyse_puzzle.py`, `group_order.py`, `benchmark_deep_scrambles.py` |
 | `tests/` | Unit and end-to-end tests |
 | `docs/` | The design note and the implementation notes |
@@ -133,7 +144,9 @@ all-table ladder that needs no training (about 4 minutes; about 138 steps). Ever
 The quickest way needs no code: write the move tables to a file and run `scripts/auto.py --tables FILE`
 (or `--geometry FILE` for a 3D model). The format is in `core/puzzle_io.py`: `idx` (one gather table per
 move) and `goal` are required; `add`, `modulus`, `move_names` and `inverse` are optional, and inverse moves
-that are missing are added. To register a puzzle permanently, with its own notation or hand-written ladders:
+that are missing are added. A puzzle whose moves can be blocked adds `empty` and `blockers` (and must give
+`inverse`), or comes as a 3D model that says `"blocking": "allowed"`; see `docs/bandaged.md`. To register a
+puzzle permanently, with its own notation or hand-written ladders:
 
 1. **The move tables**, one of two ways:
    - *From a 3D model* (preferred). Export the model's stickers (centre, normal, colour), pieces

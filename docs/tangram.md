@@ -221,7 +221,9 @@ SOLUTIONS=<path>/runs/tangram_solutions.json npx vitest run --config tools/expor
   the compile is otherwise the same.
 - Geared moves (the Maltese Gear Cube: face layer 90°, middle ring 45°, each gear spinning about its
   own axis) need moves made of several (region, rotation) parts.
-- Jumbling (the Curvy Copter's partial turns, blocked by bandaging) is different. The compiler refuses
-  such a model, because a turn can cut pieces. The positions can still be listed, and "this turn is
-  blocked" becomes "these positions are occupied". But the moves are no longer permutations, so the
-  subgroup ladder does not apply as it stands; the solver needs moves that depend on the state.
+- Jumbling and bandaging (the Curvy Copter's partial turns, a fused block) are different, because a
+  turn can be blocked. `compile_geometry` still refuses such a model.
+  - A flat-cut model that says `"blocking": "allowed"` is compiled by `compile_bandaged_geometry`.
+  - A simulator whose legality is its own (swept collisions, stops) exports its shape graph.
+  - Either way the puzzle is reduced to a shape graph and an ordinary puzzle on loops, and the ladder
+    solves that (`docs/bandaged.md`).

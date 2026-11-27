@@ -149,10 +149,16 @@ def test_maltese_notation_is_unchanged(maltese) -> None:
 
 
 def test_registry_builds_every_puzzle_and_keeps_the_maltese_cache_path() -> None:
+    from core.partial_io import ExportMissing
+
     for name, entry in PUZZLES.items():
-        puzzle = entry.build()
+        try:
+            puzzle = entry.build()
+        except ExportMissing:
+            continue                      # compiled from a 3D-model export that is not on this machine
         ladders = entry.ladders()
-        assert entry.default_ladder in ladders, name
+        # "auto": no hand-made ladder, scripts/auto.py designs one
+        assert entry.default_ladder == "auto" or entry.default_ladder in ladders, name
         assert puzzle.num_moves == len(puzzle.move_names)
     assert get_puzzle("maltese").cache_dir("learned", 7).as_posix() == "data/ladders/learned_r7"
     assert get_puzzle("tangram_extreme").cache_dir("learned", 7).as_posix() == "data/ladders/tangram_extreme/learned_r7"

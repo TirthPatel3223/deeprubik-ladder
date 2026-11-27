@@ -1,0 +1,63 @@
+{
+ "name": "curvy_copter_plus",
+ "title": "Curvy Copter Plus",
+ "format": "puzzle-partial/1",
+ "complete": false,
+ "reason": "memory in use over 21 GB (MAX_RSS_GB)",
+ "source": {
+  "project": "Cube_Modeling",
+  "commit": "4e5c6d2c1071ae7c6893429d03fc25658f8cfff0",
+  "dirty": false,
+  "variant": "curvy-copter-plus"
+ },
+ "shapes_reached": 28699927,
+ "shapes_per_depth": [
+  1,
+  24,
+  264,
+  1696,
+  8136,
+  34380,
+  134948,
+  530976,
+  2067148,
+  7666632
+ ],
+ "seconds_per_depth": [
+  0.0,
+  0.1,
+  5.2,
+  13.9,
+  21.2,
+  31.3,
+  43.0,
+  71.8,
+  175.9,
+  570.4
+ ],
+ "rss_gb_per_depth": [
+  0.08,
+  0.07,
+  0.09,
+  0.1,
+  0.15,
+  0.17,
+  0.37,
+  0.7,
+  2.36,
+  7.75
+ ],
+ "findings": {
+  "reverse_blocked": 0,
+  "arrival_mismatches": 0,
+  "arrivals_checked": 6013324,
+  "arrivals_skipped": 54124976,
+  "colour_blindness": {
+   "partition": 0,
+   "candidates": 0,
+   "probe": 0,
+   "pair": 0
+  }
+ },
+ "export_seconds": 1554.1
+}

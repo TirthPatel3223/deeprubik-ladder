@@ -43,10 +43,21 @@ def digest(*parts: Any) -> str:
 
 
 def puzzle_fingerprint(puzzle: GatherPuzzle) -> str:
-    """Fingerprint of a puzzle's move tables and solved state (its name is not part of it)."""
-    return digest("puzzle", puzzle.idx.astype(np.int64), puzzle.add.astype(np.int64),
-                  puzzle.modulus.astype(np.int64), puzzle.goal.astype(np.int64),
-                  puzzle.inverse.astype(np.int64), list(puzzle.move_names))
+    """Fingerprint of a puzzle's move tables and solved state (its name is not part of it).
+
+    A bandaged or jumbling puzzle (``core/partial.py``) also covers its legality rule. Per-move costs count
+    only when they are not all 1, so every puzzle without costs keeps the fingerprint it always had."""
+    from core.partial import PartialPuzzle          # late import: core.partial imports this module
+
+    if isinstance(puzzle, PartialPuzzle):
+        return puzzle.fingerprint()
+    parts: list = ["puzzle", puzzle.idx.astype(np.int64), puzzle.add.astype(np.int64),
+                   puzzle.modulus.astype(np.int64), puzzle.goal.astype(np.int64),
+                   puzzle.inverse.astype(np.int64), list(puzzle.move_names)]
+    cost = getattr(puzzle, "cost", None)
+    if cost is not None and not np.all(np.asarray(cost) == 1):
+        parts.append(("cost", np.asarray(cost, dtype=np.int64)))
+    return digest(*parts)
 
 
 def feature_key(spec: Sequence) -> tuple:

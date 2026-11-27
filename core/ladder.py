@@ -216,20 +216,21 @@ class Ladder:
         model = self.model
         ident_sig = _identity_signature(feats, model.n)
         by_sig: dict[bytes, Word] = {}
-        pool = sorted(pool, key=len)
+        cost = model.word_cost                         # len(w) unless the puzzle's moves have costs
+        pool = sorted(pool, key=cost)
         if len(pool) > spec.pool_cap:
             # The cheapest moves and the bridges are among the shortest words; the witnesses (random Schreier
             # generators) are the longest. Reading every word of a pool of millions takes many minutes.
             tail = spec.check_witnesses + spec.check_sample
             pool = pool[:spec.pool_cap] + pool[-tail:]
         for w in pool:
-            if spec.max_cost is not None and len(w) > spec.max_cost:
+            if spec.max_cost is not None and cost(w) > spec.max_cost:
                 break
             for cand in (w, self.alg.invert(w)):
                 sig = _signature(feats, model.compile(cand))
                 if sig != ident_sig and sig not in by_sig:
                     by_sig[sig] = cand
-        ordered = sorted(by_sig.values(), key=lambda w: (len(w), w))
+        ordered = sorted(by_sig.values(), key=lambda w: (cost(w), w))
         if not ordered:
             raise RuntimeError(f"rung {spec.name}: no candidate move changes its features")
 
@@ -281,7 +282,7 @@ class Ladder:
             if sig not in have and sig != ident_sig:
                 have.add(sig)
                 chosen.append(inv)
-        chosen.sort(key=lambda w: (len(w), w))
+        chosen.sort(key=lambda w: (cost(w), w))
         actions = ActionSet.from_words(model, chosen)
         # inverses as moves of this rung (two different words can be the same move here)
         sig_index = {_signature(feats, actions.tables[a]): a for a in range(len(actions))}
@@ -398,6 +399,7 @@ class Ladder:
     def _next_pool(self, i: int, spec: RungSpec, pool: list[Word], fixed: list[Feature], rung: Rung) -> list[Word]:
         """Candidates for the next rung: every known word that keeps ``fixed`` solved."""
         model = self.model
+        cost = model.word_cost                         # len(w) unless the puzzle's moves have costs
         found: dict[bytes, Word] = {}
 
         def offer(words: Sequence[Word]) -> None:
@@ -408,7 +410,7 @@ class Ladder:
             for w, t, good in zip(words, tabs, ok):
                 if good:
                     key = t.tobytes()
-                    if key not in found or len(w) < len(found[key]):
+                    if key not in found or cost(w) < cost(found[key]):
                         found[key] = w
 
         offer([w for w in pool if len(w) > 0])
@@ -416,17 +418,19 @@ class Ladder:
         mitm = collisions(model, b_tables, b_words, fixed)
         for key16, w in mitm.items():
             key = np.frombuffer(key16, dtype=np.int16).astype(np.int32).tobytes()
-            if key not in found or len(w) < len(found[key]):
+            if key not in found or cost(w) < cost(found[key]):
                 found[key] = w
         n_mitm = len(mitm)
         n_sch = 0
         if rung.table is not None:
-            sch = schreier_elements(model, rung.quotient, rung.table, max_cost=spec.schreier_cost,
+            # the budget is in costs; scaled by the mean move cost it stays "about schreier_cost moves"
+            budget = max(1, round(spec.schreier_cost * float(model.move_cost.mean())))
+            sch = schreier_elements(model, rung.quotient, rung.table, max_cost=budget,
                                     max_count=20_000, n_random=40, seed=i)
             n_sch = len(sch)
             offer(sch)
         found.pop(model.identity().tobytes(), None)
-        next_pool = sorted(found.values(), key=lambda w: (len(w), w))
+        next_pool = sorted(found.values(), key=lambda w: (cost(w), w))
         self.log(f"  next-rung candidates: {len(next_pool):,} (meet in the middle {n_mitm:,}, Schreier {n_sch:,})")
         return next_pool
 

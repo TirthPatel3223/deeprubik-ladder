@@ -149,28 +149,33 @@ def invert_tables(tables: np.ndarray) -> np.ndarray:
 
 def ball(model: PointModel, actions: ActionSet, max_cost: int, max_states: int = 2_000_000,
          log: Callable[[str], None] | None = None) -> tuple[np.ndarray, list[Word], np.ndarray]:
-    """Every element reachable from the identity with total action cost <= ``max_cost``.
+    """Every element reachable from the identity with at most ``max_cost`` actions.
 
-    Returns tables (N, n) int16, a cheapest primitive word for each, and its cost. Stops
-    early at ``max_states`` (the ball is then complete only up to the last finished cost).
+    The radius counts actions, one step each. When every action costs 1 (every puzzle whose moves have no
+    costs) that is the cost, as it always was. When actions have costs, such as the loops of a bandaged
+    puzzle's home-shape puzzle (5 or more turns each), a radius in costs would fill the ball with the cheap
+    moves before a single product of two loops entered; so the radius counts actions, and of the words with
+    the fewest actions the cheapest is kept. Returns tables (N, n) int16, that word for each element, and its
+    cost. Stops early at ``max_states`` (the ball is then complete only up to the last finished step).
     """
     alg = WordAlgebra(model)
     ident = model.identity().astype(np.int16)
     tables: list[np.ndarray] = [ident]
     words: list[Word] = [()]
+    steps: list[int] = [0]
     costs: list[int] = [0]
     index: dict[bytes, int] = {ident.tobytes(): 0}
-    by_cost: dict[int, list[int]] = {0: [0]}
+    by_step: dict[int, list[int]] = {0: [0]}
     act_tables = actions.tables.astype(np.int16)
-    c = 0
-    while c <= max_cost and len(tables) < max_states:
-        for i in by_cost.get(c, []):
-            if costs[i] != c:
-                continue                               # reached more cheaply after being queued
+    act_costs = [int(c) for c in actions.costs]
+    s = 0
+    while s <= max_cost and len(tables) < max_states:
+        ns = s + 1
+        for i in by_step.get(s, []):
+            if ns > max_cost:
+                break
             for a in range(len(actions)):
-                nc = c + int(actions.costs[a])
-                if nc > max_cost:
-                    continue
+                nc = costs[i] + act_costs[a]
                 t = tables[i][act_tables[a]]
                 key = t.tobytes()
                 j = index.get(key)
@@ -178,15 +183,15 @@ def ball(model: PointModel, actions: ActionSet, max_cost: int, max_states: int =
                     index[key] = len(tables)
                     tables.append(t)
                     words.append(alg.concat(words[i], actions.words[a]))
+                    steps.append(ns)
                     costs.append(nc)
-                    by_cost.setdefault(nc, []).append(len(tables) - 1)
-                elif nc < costs[j]:
+                    by_step.setdefault(ns, []).append(len(tables) - 1)
+                elif steps[j] == ns and nc < costs[j]:      # as few actions, and cheaper (never with unit costs)
                     costs[j] = nc
                     words[j] = alg.concat(words[i], actions.words[a])
-                    by_cost.setdefault(nc, []).append(j)
-        if log is not None and c in by_cost:
-            log(f"  ball cost {c}: {len(tables):,} elements")
-        c += 1
+        if log is not None and s in by_step:
+            log(f"  ball radius {s}: {len(tables):,} elements")
+        s += 1
     return np.array(tables, dtype=np.int16), words, np.array(costs, dtype=np.int64)
 
 
@@ -194,12 +199,15 @@ def collisions(model: PointModel, tables: np.ndarray, words: list[Word], feature
                max_pairs: int = 40_000_000) -> dict[bytes, Word]:
     """All products u * v^-1 of ball elements that show the same ``features``.
 
-    Returns {table bytes (int16): shortest word found}. The identity is excluded. If the ball
-    has more colliding pairs than ``max_pairs``, the costliest elements are dropped first.
+    Returns {table bytes (int16): cheapest word found}. The identity is excluded. If the ball
+    has more colliding pairs than ``max_pairs``, its outermost shell is dropped first. (Length and
+    cost are the same thing unless the puzzle's moves have costs.)
     """
     alg = WordAlgebra(model)
     n_ball = len(tables)
-    lengths = np.array([len(w) for w in words])
+    lengths = np.array([len(w) for w in words])            # the ball's shells
+    word_cost = model.word_cost
+    costs = np.array([word_cost(w) for w in words])
     feat = np.concatenate([f.compute(tables.astype(np.int32)) for f in features], axis=1)
     _, cls = np.unique(feat, axis=0, return_inverse=True)
     cls = cls.reshape(-1)
@@ -218,7 +226,7 @@ def collisions(model: PointModel, tables: np.ndarray, words: list[Word], feature
 
     inv_tables = invert_tables(tables)
     ident = model.identity().astype(np.int16).tobytes()
-    best: dict[bytes, Word] = {}
+    best: dict[bytes, tuple[Word, int]] = {}
     for g in range(len(bounds) - 1):
         members = order[bounds[g]:bounds[g + 1]]
         if len(members) < 2:
@@ -230,15 +238,17 @@ def collisions(model: PointModel, tables: np.ndarray, words: list[Word], feature
                 if bj == ai:
                     continue
                 key = prods[bj].tobytes()
-                bound = lengths[a] + lengths[b]
                 old = best.get(key)
-                if old is not None and len(old) <= bound and len(old) <= abs(int(lengths[a]) - int(lengths[b])):
+                # u v^-1 costs at most cost(u) + cost(v) and, after cancellation (a move and its inverse
+                # cost the same), at least |cost(u) - cost(v)|: an old word cheaper than that cannot be beaten
+                if old is not None and old[1] <= abs(int(costs[a]) - int(costs[b])):
                     continue
                 w = alg.concat(words[a], alg.invert(words[b]))
-                if old is None or len(w) < len(old):
-                    best[key] = w
+                cw = word_cost(w)
+                if old is None or cw < old[1]:
+                    best[key] = (w, cw)
     best.pop(ident, None)
-    return best
+    return {k: w for k, (w, _) in best.items()}
 
 
 # -- Schreier generators -------------------------------------------------------------------

@@ -10,9 +10,22 @@ Gather tables (``.npz``, or ``.json`` with the same keys as lists): the arrays o
     inverse     (M,)   int   optional   the move that undoes each move; checked if given, computed if not
     name               str   optional   default: the file name
 
-Each row of ``idx`` must be a permutation (every move is legal in every state). A move whose inverse is
-not among the moves gets its inverse appended, named with a prime (``X`` -> ``X'``), so the move set is
-closed under inverses as the solver requires.
+Each row of ``idx`` must be a permutation. A move whose inverse is not among the moves gets its inverse
+appended, named with a prime (``X`` -> ``X'``), so the move set is closed under inverses as the solver
+requires.
+
+A bandaged or jumbling puzzle (moves legal only in some states, ``core/partial.py``) adds:
+
+    empty       int          required   the colour of an unoccupied position
+    blockers    per move     required   positions that must be empty for the move to be legal: a list of
+                                        lists in .json; ``blocker_ptr`` (M+1,) and ``blocker_pos`` in .npz
+    inverse     (M,)   int   required   it cannot be computed: a move's blockers do not give its inverse's
+    tokens      (M,)   str   optional   how each move is written (may repeat; ``move_names`` stay unique)
+    cost        (M,)   int   optional   cost of each move, default 1
+    axis        (M,)   int   optional   moves that turn the same part share an axis id (-1: none)
+
+Such a file loads as a ``PartialPuzzle``. Two of its moves may have the same table if their blockers
+differ (sliding a tile from one cell to the next, or back, swaps the same two cells).
 
 A 3D model (``puzzle-geometry/1`` JSON) is compiled by ``core/geometry.py``.
 """
@@ -94,8 +107,8 @@ def puzzle_from_arrays(data: dict, default_name: str = "puzzle") -> tuple[Gather
         raise PuzzleFileError("the puzzle has no moves")
     for m in range(n_moves):
         if not np.array_equal(np.sort(idx[m]), np.arange(d)):
-            raise PuzzleFileError(f"move {m}: 'idx' row is not a permutation of 0..{d - 1} "
-                                  "(every move must be legal in every state)")
+            raise PuzzleFileError(f"move {m}: 'idx' row is not a permutation of 0..{d - 1} (a move must send every "
+                                  "position somewhere; a move that can be blocked is described by 'blockers')")
     if goal.min() < 0 or goal.max() > 255:
         raise PuzzleFileError("'goal' values must be 0..255")
     add = np.zeros_like(idx) if data.get("add") is None else np.asarray(data["add"], dtype=np.int64)
@@ -114,10 +127,15 @@ def puzzle_from_arrays(data: dict, default_name: str = "puzzle") -> tuple[Gather
     names = [f"m{m}" for m in range(n_moves)] if data.get("move_names") is None else [str(x) for x in data["move_names"]]
     if len(names) != n_moves or len(set(names)) != n_moves:
         raise PuzzleFileError("'move_names' must give one distinct name per move")
-    keys = {(idx[m].tobytes(), (add[m] % modulus).tobytes()) for m in range(n_moves)}
+    partial = any(data.get(k) is not None for k in ("blockers", "blocker_ptr", "empty"))
+    blockers = _read_blockers(data, n_moves, d) if partial else None
+    keys = {(idx[m].tobytes(), (add[m] % modulus).tobytes(), blockers[m].tobytes() if partial else b"")
+            for m in range(n_moves)}
     if len(keys) != n_moves:
         raise PuzzleFileError("two moves have the same effect; give each move once")
     add = add % modulus
+    if partial:
+        return _partial_from_arrays(data, default_name, idx, add, modulus, goal, names, blockers), []
 
     if data.get("inverse") is not None:
         inverse = np.asarray(data["inverse"], dtype=np.intp)
@@ -133,6 +151,63 @@ def puzzle_from_arrays(data: dict, default_name: str = "puzzle") -> tuple[Gather
         name=str(data.get("name") or default_name), move_names=tuple(names), idx=idx.astype(np.intp),
         add=add.astype(np.int16), modulus=modulus.astype(np.int16), goal=goal.astype(np.uint8), inverse=inverse)
     return puzzle, added
+
+
+def _read_blockers(data: dict, n_moves: int, d: int) -> list[np.ndarray]:
+    if data.get("blocker_ptr") is not None:
+        ptr = np.asarray(data["blocker_ptr"], dtype=np.int64)
+        pos = np.asarray(data.get("blocker_pos", []), dtype=np.int64)
+        if ptr.shape != (n_moves + 1,) or ptr[0] != 0 or ptr[-1] != len(pos) or (np.diff(ptr) < 0).any():
+            raise PuzzleFileError("'blocker_ptr' must be (moves + 1,) offsets into 'blocker_pos'")
+        rows = [pos[ptr[m]:ptr[m + 1]] for m in range(n_moves)]
+    elif data.get("blockers") is not None:
+        rows = [np.asarray(r, dtype=np.int64).ravel() for r in data["blockers"]]
+        if len(rows) != n_moves:
+            raise PuzzleFileError("'blockers' must give one list of positions per move")
+    else:
+        raise PuzzleFileError("a puzzle with 'empty' needs 'blockers' (the positions that block each move)")
+    out = []
+    for m, r in enumerate(rows):
+        if len(r) and (r.min() < 0 or r.max() >= d):
+            raise PuzzleFileError(f"move {m}: a blocker position is out of range")
+        out.append(np.unique(r))
+    return out
+
+
+def _partial_from_arrays(data: dict, default_name: str, idx: np.ndarray, add: np.ndarray, modulus: np.ndarray,
+                         goal: np.ndarray, names: list[str], blockers: list[np.ndarray]):
+    from core.partial import BlockerRule, PartialPuzzle
+
+    n_moves, d = idx.shape
+    if data.get("empty") is None:
+        raise PuzzleFileError("a puzzle with 'blockers' needs 'empty' (the colour of an unoccupied position)")
+    empty = int(np.asarray(data["empty"]))
+    if not 0 <= empty <= 255:
+        raise PuzzleFileError("'empty' must be 0..255")
+    if np.any(add != 0):
+        raise PuzzleFileError("a puzzle with blocked moves may only move colours ('add' must be 0)")
+    if data.get("inverse") is None:
+        raise PuzzleFileError("a puzzle with blocked moves must give 'inverse': a move's blockers do not say "
+                              "which positions block its inverse")
+    inverse = np.asarray(data["inverse"], dtype=np.intp)
+    if inverse.shape != (n_moves,) or inverse.min() < 0 or inverse.max() >= n_moves:
+        raise PuzzleFileError("'inverse' must give one move index per move")
+    for m in range(n_moves):
+        if not _undoes(idx, add, modulus, m, int(inverse[m])):
+            raise PuzzleFileError(f"'inverse' says {names[inverse[m]]} undoes {names[m]}, but it does not")
+    if not np.all(inverse[inverse] == np.arange(n_moves)):
+        raise PuzzleFileError("'inverse' must pair the moves up (the inverse of the inverse is the move)")
+    tables = GatherPuzzle(
+        name=str(data.get("name") or default_name), move_names=tuple(names), idx=idx.astype(np.intp),
+        add=add.astype(np.int16), modulus=modulus.astype(np.int16), goal=goal.astype(np.uint8), inverse=inverse)
+    extra = {}
+    for key in ("tokens", "cost", "axis"):
+        if data.get(key) is not None:
+            extra[key] = tuple(str(t) for t in data[key]) if key == "tokens" else np.asarray(data[key], dtype=np.int64)
+    try:
+        return PartialPuzzle(tables=tables, empty=empty, rule=BlockerRule(tuple(blockers), d), **extra)
+    except ValueError as err:
+        raise PuzzleFileError(str(err)) from None
 
 
 def load_tables(path: str | Path) -> tuple[GatherPuzzle, list[str]]:
@@ -153,21 +228,45 @@ def load_tables(path: str | Path) -> tuple[GatherPuzzle, list[str]]:
 
 def save_tables(puzzle: GatherPuzzle, path: str | Path) -> None:
     """Write a puzzle as a gather-table file that ``load_tables`` reads back unchanged."""
+    from core.partial import BlockerRule, PartialPuzzle
+
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    extra: dict = {}
+    if isinstance(puzzle, PartialPuzzle):
+        if not isinstance(puzzle.rule, BlockerRule):
+            raise PuzzleFileError("a puzzle whose legality is a shape graph is stored by core/partial_io.py")
+        blockers = puzzle.rule.blockers
+        extra = dict(empty=int(puzzle.empty), blocker_ptr=np.concatenate([[0], np.cumsum([len(b) for b in blockers])]),
+                     blocker_pos=np.concatenate(blockers) if blockers else np.empty(0, dtype=np.int64))
+        if path.suffix.lower() == ".json":
+            extra = dict(empty=int(puzzle.empty), blockers=[b.tolist() for b in blockers])
+        if puzzle.tokens is not None:
+            extra["tokens"] = list(puzzle.tokens)
+        for key in ("cost", "axis"):
+            if getattr(puzzle, key) is not None:
+                extra[key] = np.asarray(getattr(puzzle, key), dtype=np.int64).tolist()
+        puzzle = puzzle.tables
     arrays = dict(name=puzzle.name, move_names=list(puzzle.move_names), idx=puzzle.idx, add=puzzle.add,
-                  modulus=puzzle.modulus, goal=puzzle.goal, inverse=puzzle.inverse)
+                  modulus=puzzle.modulus, goal=puzzle.goal, inverse=puzzle.inverse, **extra)
     if path.suffix.lower() == ".npz":
         np.savez(path, **{k: np.asarray(v) for k, v in arrays.items()})
     elif path.suffix.lower() == ".json":
-        path.write_text(json.dumps({k: (np.asarray(v).tolist() if not isinstance(v, str) else v)
-                                    for k, v in arrays.items()}))
+        def plain(v):
+            if isinstance(v, (str, int)) or (isinstance(v, list) and (not v or isinstance(v[0], (list, str, int)))):
+                return v
+            return np.asarray(v).tolist()
+        path.write_text(json.dumps({k: plain(v) for k, v in arrays.items()}))
     else:
         raise PuzzleFileError(f"{path}: use a .npz or .json file name")
 
 
-def load_geometry_puzzle(path: str | Path) -> GatherPuzzle:
-    """A puzzle compiled from its 3D model (``puzzle-geometry/1``), with every check of ``core/geometry.py``."""
-    from core.geometry import compile_geometry, load_geometry
+def load_geometry_puzzle(path: str | Path):
+    """A puzzle compiled from its 3D model (``puzzle-geometry/1``), with every check of ``core/geometry.py``.
+    A model that says its moves can be blocked (``"blocking": "allowed"``) gives a ``PartialPuzzle``."""
+    from core.geometry import compile_bandaged_geometry, compile_geometry, load_geometry
 
-    return compile_geometry(load_geometry(path)).puzzle
+    geom = load_geometry(path)
+    if geom.blocking:
+        return compile_bandaged_geometry(geom)[0]
+    return compile_geometry(geom).puzzle

@@ -12,6 +12,8 @@ data/generated/
 data/ball/
 data/ladders/
 data/auto/
+data/whole/
+data/partial/
 archive/checkpoints/
 archive/data/
 *.pt

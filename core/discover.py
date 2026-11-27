@@ -56,7 +56,7 @@ import numpy as np
 from core.coset_table import CosetTable, build_table_auto
 from core.harvest import ball, collisions
 from core.ladder import Ladder, RungSpec
-from core.perm_model import PointModel, Word
+from core.perm_model import PointModel, Word, cycle_order
 from core.quotient import ActionSet, Quotient
 from core.structure import Feature, Orbit, Structure
 
@@ -98,16 +98,9 @@ def generator_periods(model: PointModel, structure: Structure) -> list[list[int]
     """For each orbit, the order of each primitive move on that orbit's points."""
     out = []
     for orb in structure.orbits:
-        row = []
-        for m in range(model.num_moves):
-            g = model.gens[m]
-            cur = g.copy()
-            k = 1
-            while not np.array_equal(cur[orb.points], orb.points):
-                cur = cur[g]
-                k += 1
-            row.append(k)
-        out.append(row)
+        # the lcm of the cycle lengths through the orbit: the same number as repeating the move until the
+        # orbit is back, without as many steps as the period (orbits are closed under every move)
+        out.append([cycle_order(model.gens[m], orb.points) for m in range(model.num_moves)])
     return out
 
 
@@ -346,6 +339,7 @@ def propose_ladder(model: PointModel, structure: Structure, radius: int = 6, tab
     periods, groups, every scored candidate, the completeness verdicts and the predicted cost)."""
     log = log or (lambda msg: print(msg, flush=True))
     quiet = lambda _msg: None  # noqa: E731
+    cost = model.word_cost                          # len(w) unless the puzzle's moves have costs
     prim = ActionSet.primitives(model)
     tables, words, _ = ball(model, prim, radius)
     everything = [structure.feature(o.index, "full") for o in structure.orbits]
@@ -363,7 +357,7 @@ def propose_ladder(model: PointModel, structure: Structure, radius: int = 6, tab
         keys = list(found.keys())
         tabs = np.frombuffer(b"".join(keys), dtype=np.int16).reshape(-1, model.n).astype(np.int32)
         change = ~_fixes(everything, tabs)
-        return sorted((found[k] for k, ch in zip(keys, change) if ch), key=lambda w: (len(w), w))
+        return sorted((found[k] for k, ch in zip(keys, change) if ch), key=lambda w: (cost(w), w))
 
     def full(orbits: Sequence[int]) -> list[Feature]:
         return [structure.feature(o, "full") for o in orbits]
@@ -393,7 +387,7 @@ def propose_ladder(model: PointModel, structure: Structure, radius: int = 6, tab
     for group in groups:
         others = [everything[o] for o in range(len(structure.orbits)) if o not in group]
         pure = stabiliser_words(others) if others else []
-        pure_len = len(pure[0]) if pure else math.inf
+        pure_len = cost(pure[0]) if pure else math.inf
         info.append((max(max(periods[o]) for o in group), pure_len, group))
     info.sort(key=lambda t: (t[0], -t[1] if not math.isinf(t[1]) else -1e9))     # ascending period; cheapest pure last
     report["group_order"] = [(g, p, pl) for p, pl, g in info]
@@ -449,11 +443,12 @@ def propose_ladder(model: PointModel, structure: Structure, radius: int = 6, tab
         t = build_table_auto(q, max_states=table_budget) if q.packable else None
         exact = t is not None and t.complete
         left = stabiliser_words(feats)
-        lens = [len(w) for w in left[:n_shortest]]
+        lens = [cost(w) for w in left[:n_shortest]]
         c = Candidate(tuple((f.orbit.index, "full") for f in feats), "first",
                       math.log2(len(t)) if exact else (estimated_bits(feats, prim, links) or math.log2(table_budget)),
                       exact, len(t) if exact else None, float(np.mean(lens)) if lens else math.inf, len(left),
-                      whole=True, n_actions=len(prim), mean_cost=1.0, quotient=q, table=t if exact else None)
+                      whole=True, n_actions=len(prim), mean_cost=float(prim.costs.mean()), quotient=q,
+                      table=t if exact else None)
         log(f"first rung, with the primitive moves: orbits {first}")
         log(f"    {describe(c)}  <- chosen")
         report["steps"].append({"group": first, "candidates": [c], "chosen": c.name})
@@ -498,7 +493,7 @@ def propose_ladder(model: PointModel, structure: Structure, radius: int = 6, tab
             exact = t is not None and t.complete
             bits = math.log2(len(t)) if exact else (estimated_bits(feats, actions, links) or math.log2(table_budget))
             left = stabiliser_words(fixed + feats)
-            lens = [len(w) for w in left[:n_shortest]]
+            lens = [cost(w) for w in left[:n_shortest]]
             scored.append(Candidate(fspecs, name, bits, exact, len(t) if exact else None,
                                     float(np.mean(lens)) if lens else math.inf, len(left), whole=whole,
                                     n_actions=len(actions), mean_cost=float(actions.costs.mean()),

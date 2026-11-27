@@ -13,6 +13,13 @@ Stages, each resumable because its results are files in the output directory:
             an exact table is a gap in the ladder itself and is reported, not repaired here.
 
 ``report.md`` summarises the run, ``run.json`` records it, and ``auto.log`` has everything that was printed.
+
+A puzzle whose moves can be blocked (bandaged or jumbling, ``core/partial.py``) first goes through a front
+end (``core/groupoid.py``, cached in ``front/`` beside the run directory, shared by all runs of the puzzle):
+its shape graph, and the home-shape puzzle whose moves are
+loops. Stages 1-4 and 6 then run on that home-shape puzzle exactly as on any other, and stage 5 tests the
+full puzzle: each test state is brought to the home shape by the shape graph, solved by the ladder, and its
+physical solution is replayed with every move's legality checked.
 """
 from __future__ import annotations
 
@@ -27,7 +34,9 @@ import numpy as np
 from core.acceptance import AcceptanceConfig, deep_scrambles, format_summary, run_acceptance
 from core.autotrain import AutoTrainConfig, autotrain_rung
 from core.fingerprint import puzzle_fingerprint
+from core.groupoid import prepare
 from core.ladder import Ladder, RungFailure, RungSpec, retire, specs_from_json, specs_to_json
+from core.notation import PartialNotation
 from core.perm_model import build_point_model
 from core.structure import analyse
 
@@ -91,15 +100,23 @@ def _save_design(path: Path, entry, fp: str, source: str, radius: int, specs: li
                                 "specs": specs_to_json(specs)}, indent=1))
 
 
-def failing_states(ladder: Ladder, puzzle, accept_cfg: AcceptanceConfig, report: dict, index: int) -> np.ndarray:
-    """Rung ``index``'s feature vectors of the acceptance states that failed in that rung."""
+def failing_states(ladder: Ladder, puzzle, accept_cfg: AcceptanceConfig, report: dict, index: int,
+                   front=None) -> np.ndarray:
+    """Rung ``index``'s feature vectors of the acceptance states that failed in that rung. ``puzzle`` is the
+    puzzle the acceptance test ran on; for a bandaged one, ``front`` takes each state to the home shape
+    first, as the solver does."""
     name = ladder.rungs[index].spec.name
-    scrambles = deep_scrambles(accept_cfg, puzzle.num_moves)
+    scrambles = deep_scrambles(accept_cfg, puzzle)
     out = []
     for f in report["summary"]["failures"]:
         if f["rung"] != name:
             continue
         state = puzzle.apply_word(puzzle.goal, scrambles[f["index"]][1])
+        if front is not None:
+            try:
+                _, state = front.to_home(state)
+            except RungFailure:
+                continue
         try:
             lab, _, _ = ladder.descend(ladder.structure.decode(state), upto=index)
         except RungFailure:
@@ -138,7 +155,11 @@ def run_auto(entry, out_dir: str | Path | None = None, cfg: AutoConfig | None = 
         (out / "run.json").write_text(json.dumps(summary, indent=1, default=str))
 
     log(f"=== {entry.title}: automatic run in {out}")
-    puzzle = entry.build()
+    # a bandaged puzzle is reduced to its home-shape puzzle first; ``puzzle`` is what the ladder works on.
+    # The front end does not depend on the ladder or radius, so every run of the puzzle shares one cache.
+    full, puzzle, front = prepare(entry, cache_dir=out.parent / "front", log=log)
+    if front is not None:
+        summary["stages"]["front"] = front.report
     model = build_point_model(puzzle)
     structure = analyse(model)
     log(f"analyse: {puzzle.num_moves} moves ({' '.join(puzzle.move_names)}), state length {puzzle.dim}")
@@ -188,8 +209,9 @@ def run_auto(entry, out_dir: str | Path | None = None, cfg: AutoConfig | None = 
         save_summary()
         return summary
 
-    notation = entry.notation(ladder.alg)
-    report = run_acceptance(ladder, puzzle, cfg.accept, report_path=out / "acceptance.json", notation=notation, log=log)
+    notation = entry.notation(ladder.alg) if front is None else PartialNotation(full)
+    solver = ladder if front is None else front.solver(ladder)
+    report = run_acceptance(solver, full, cfg.accept, report_path=out / "acceptance.json", notation=notation, log=log)
     rounds = []
     for round_ in range(cfg.repair_rounds):
         if report["verdict"] in ("PASS", "PASS_SLOW"):
@@ -206,12 +228,13 @@ def run_auto(entry, out_dir: str | Path | None = None, cfg: AutoConfig | None = 
         log(f"repair round {round_ + 1}: retraining {failing} with the states they failed on")
         for name in sorted(failing, key=lambda n: -failing[n]):
             i = names.index(name)
-            extra = failing_states(ladder, puzzle, cfg.accept, report, i)
+            extra = failing_states(ladder, full, cfg.accept, report, i, front=front)
             ladder, record = autotrain_rung(ladder, i, rungs_dir, cfg.train, set_spec=set_spec, extra_states=extra,
                                             budget_minutes=cfg.repair_minutes, log=log)
             training[name] = record
         ladder = make()
-        report = run_acceptance(ladder, puzzle, cfg.accept, report_path=out / "acceptance.json", notation=notation, log=log)
+        solver = ladder if front is None else front.solver(ladder)
+        report = run_acceptance(solver, full, cfg.accept, report_path=out / "acceptance.json", notation=notation, log=log)
         rounds.append({"retrained": failing, "verdict": report["verdict"]})
 
     summary["stages"]["train"] = {k: _train_brief(v) for k, v in training.items()}
@@ -219,7 +242,8 @@ def run_auto(entry, out_dir: str | Path | None = None, cfg: AutoConfig | None = 
     summary["stages"]["repair"] = rounds
     summary["verdict"] = report["verdict"]
     save_summary()
-    (out / "report.md").write_text(_report_md(entry, structure, ladder, training, report, summary), encoding="utf-8")
+    (out / "report.md").write_text(_report_md(entry, structure, ladder, training, report, summary, front),
+                                   encoding="utf-8")
     log(f"=== verdict {summary['verdict']} after {summary['minutes']} min; report in {out / 'report.md'}")
     return summary
 
@@ -232,12 +256,30 @@ def _train_brief(record: dict) -> dict:
             "final_solved": fin.get("solved"), "final_mean_cost": fin.get("mean_cost")}
 
 
-def _report_md(entry, structure, ladder: Ladder, training: dict, report: dict, summary: dict) -> str:
+def _report_md(entry, structure, ladder: Ladder, training: dict, report: dict, summary: dict, front=None) -> str:
     runs = summary.get("invocations", 1)
     lines = [f"# Automatic run: {entry.title}", "",
              f"Verdict **{summary['verdict']}** after {summary['minutes']} minutes"
-             f"{f' over {runs} runs of the command' if runs > 1 else ''} (ladder: {summary['ladder_source']}).", "",
-             "## Structure", "", "```", structure.describe(), "```", "",
+             f"{f' over {runs} runs of the command' if runs > 1 else ''} (ladder: {summary['ladder_source']}).", ""]
+    if front is not None:
+        r = front.report
+        lines += ["## Shape graph and loops", "",
+                  f"Moves can be blocked, so the puzzle was reduced first (core/groupoid.py): {r['shapes']:,} shapes "
+                  f"reachable, {r['edges']:,} legal moves among them ({r['legal_moves_min']}..{r['legal_moves_max']} per "
+                  f"shape), and every move's inverse legal after it. The ladder below solves the home-shape puzzle: "
+                  f"{r['home_moves']} moves, {r['plain_moves']} single moves and {r['loop_moves']} loops of "
+                  f"{r['loop_cost_min']}..{r['loop_cost_max']} moves. All {r['loops_sifted']:,} loops were sifted: they "
+                  f"generate a group of order {r['group_order']:,} ({r['generators']} of them suffice; the single moves "
+                  f"alone generate {r['plain_group_order']:,}).", "",
+                  "Shortest loops:", ""]
+        notation = PartialNotation(front.partial)
+        for name, word, cost in sorted(zip(front.home.move_names, front.words, front.home.cost), key=lambda t: t[2]):
+            if len(word) > 1:
+                lines.append(f"- {name} ({cost} moves): {notation.format(word)}")
+                if sum(1 for line in lines if line.startswith("- ")) >= 8:
+                    break
+        lines.append("")
+    lines += ["## Structure", "", "```", structure.describe(), "```", "",
              "## Ladder", "", "| # | Rung | Features | Heuristic | Actions | Costs |", "|---|---|---|---|---|---|"]
     for i, r in enumerate(ladder.rungs):
         heur = f"table, {len(r.table):,} cosets" if r.table is not None else "value network"

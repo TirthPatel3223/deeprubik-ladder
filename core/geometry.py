@@ -70,6 +70,7 @@ class Geometry:
     moves: tuple[Move3D, ...]
     checks: tuple[tuple[tuple[str, ...], np.ndarray], ...]   # (move names, (P, 3, 3) piece orientations after them)
     source: dict
+    blocking: bool = False                   # the model says its moves can be blocked ("blocking": "allowed")
 
     @property
     def n_pieces(self) -> int:
@@ -87,9 +88,13 @@ class Geometry:
 
 
 def load_geometry(path: str | Path) -> Geometry:
-    data = json.loads(Path(path).read_text())
+    return geometry_from_dict(json.loads(Path(path).read_text()), origin=str(path))
+
+
+def geometry_from_dict(data: dict, origin: str = "the model") -> Geometry:
+    """A ``puzzle-geometry/1`` model given as parsed JSON."""
     if data.get("format") != FORMAT:
-        raise GeometryError(f"{path}: expected format {FORMAT!r}, found {data.get('format')!r}")
+        raise GeometryError(f"{origin}: expected format {FORMAT!r}, found {data.get('format')!r}")
     stickers = data["stickers"]
     moves = []
     for m in data["moves"]:
@@ -110,6 +115,7 @@ def load_geometry(path: str | Path) -> Geometry:
         moves=tuple(moves),
         checks=tuple((tuple(c["moves"]), np.asarray(c["orientation"], dtype=np.float64)) for c in data.get("checks", [])),
         source=data.get("source", {}),
+        blocking=data.get("blocking") == "allowed",
     )
 
 
@@ -339,3 +345,260 @@ def compile_geometry(geom: Geometry, tol: float = 1e-7, pose_walks: int = 50, se
     )
     return CompiledGeometry(geometry=geom, puzzle=puzzle, frames=frames, home_sticker=home_sticker,
                             empty=empty, report=report)
+
+
+# -- models whose moves can be blocked (bandaged cubes and other half-space puzzles) ------------------------
+
+def _rotation_group(geom: Geometry, tol: float, limit: int = 10_000) -> list[np.ndarray]:
+    """Every product of the moves' rotations. Finite for cube-like puzzles; refused if it grows past
+    ``limit`` (a jumbling puzzle's turns generate an infinite group, and need their own exporter)."""
+    found = [np.eye(3)]
+    frontier = [np.eye(3)]
+    while frontier:
+        nxt = []
+        for g in frontier:
+            for mv in geom.moves:
+                h = mv.rotation @ g
+                if not any(np.abs(h - e).max() < tol for e in found):
+                    found.append(h)
+                    nxt.append(h)
+                    if len(found) > limit:
+                        raise GeometryError(f"the moves' rotations generate more than {limit} rotations: this "
+                                            "compiler is for puzzles whose turns form a finite group")
+        frontier = nxt
+    return found
+
+
+def _vertex_key(vertices: np.ndarray, quantum: float = 1e-6) -> bytes:
+    """A point set as exact bytes: coordinates rounded to ``quantum``, rows sorted."""
+    q = np.round(np.asarray(vertices) / quantum).astype(np.int64)
+    q = np.unique(q, axis=0)
+    return q.tobytes()
+
+
+def compile_bandaged_geometry(geom: Geometry, tol: float = 1e-7, max_shapes: int = 2_000_000, pose_walks: int = 50,
+                              seed: int = 0):
+    """Compile a half-space 3D model whose moves can be blocked into a ``PartialPuzzle``.
+
+    The model must say so (``"blocking": "allowed"``). A *placement* is a kind of piece (pieces that one of
+    the moves' rotations carries onto each other) at a set of world vertices. A move is legal when no
+    occupied placement crosses its cut (the vertex test of ``_check_legal``, here recorded rather than
+    refused), and it turns the placements inside its region. A breadth-first search over the sets of occupied
+    placements, by legal moves only, gives every reachable shape. A position is a (placement, sticker frame):
+    a fused block's sticker and a loose cubie's can sit at one frame, so frames alone would not say which
+    placement is occupied. Checked: every edge of the shape graph against the tables, every inverse, the
+    model's own walks, and walks of a whole-piece engine with its own legality test."""
+    from core.partial import PartialPuzzle, ShapeGraph
+
+    if not geom.blocking:
+        raise GeometryError("the model does not say that its moves can be blocked (\"blocking\": \"allowed\"); "
+                            "compile it with compile_geometry")
+    _check_moves(geom, tol)
+    rots = _rotation_group(geom, tol)
+    n_pieces, n_moves = geom.n_pieces, len(geom.moves)
+
+    # kinds of piece: the moves' rotations carry one piece's vertices onto the other's
+    kind = [-1] * n_pieces
+    reps: list[int] = []
+    keys = [_vertex_key(v) for v in geom.piece_vertices]
+    for p in range(n_pieces):
+        for k, r in enumerate(reps):
+            if any(_vertex_key(geom.piece_vertices[r] @ g.T) == keys[p] for g in rots):
+                kind[p] = k
+                break
+        else:
+            kind[p] = len(reps)
+            reps.append(p)
+
+    stickers_of = [np.flatnonzero(geom.sticker_piece == p) for p in range(n_pieces)]
+    home_frames = np.concatenate([geom.sticker_centre, geom.sticker_normal], axis=1)
+
+    # placements: (kind, world vertex key) -> id, with their vertices, sticker frames and positions
+    p_index: dict[tuple[int, bytes], int] = {}
+    p_kind: list[int] = []
+    p_vertices: list[np.ndarray] = []
+    p_frames: list[np.ndarray] = []
+    p_first: list[int] = []                          # first position of each placement
+    side: list[np.ndarray] = []                      # per placement: +1 inside, -1 outside, 0 crossing, per move
+    n_positions = 0
+
+    def frame_order(frames: np.ndarray) -> np.ndarray:
+        q = np.round(frames / 1e-6).astype(np.int64)
+        return np.lexsort(q.T[::-1])
+
+    def placement(k: int, verts: np.ndarray, frames: np.ndarray) -> int:
+        nonlocal n_positions
+        key = (k, _vertex_key(verts))
+        if key in p_index:
+            return p_index[key]
+        pid = len(p_vertices)
+        p_index[key] = pid
+        p_kind.append(k)
+        p_vertices.append(verts)
+        p_frames.append(frames[frame_order(frames)])
+        p_first.append(n_positions)
+        n_positions += len(frames)
+        s = np.stack([verts @ mv.normal - mv.offset for mv in geom.moves])           # (M, V)
+        side.append(np.where(s.min(axis=1) >= -tol, 1, np.where(s.max(axis=1) <= tol, -1, 0)).astype(np.int8))
+        return pid
+
+    def match_frames(src: np.ndarray, dst: np.ndarray) -> np.ndarray:
+        """Index in ``dst`` of every frame of ``src`` (they must be the same set)."""
+        out = np.empty(len(src), dtype=np.int64)
+        for i, f in enumerate(src):
+            hit = np.flatnonzero(np.abs(dst - f).max(axis=1) < 1e3 * tol)
+            if len(hit) != 1:
+                raise GeometryError("a turned placement's stickers do not match the placement they land on")
+            out[i] = hit[0]
+        return out
+
+    home_pid = [placement(kind[p], geom.piece_vertices[p], home_frames[stickers_of[p]]) for p in range(n_pieces)]
+
+    # breadth-first search over shapes (sorted tuples of occupied placements)
+    image_of: dict[tuple[int, int], int] = {}        # (placement, move) -> placement, as observed
+    shape_ids: dict[tuple[int, ...], int] = {}
+    shapes: list[tuple[int, ...]] = []
+    parent: list[int] = []
+    parent_move: list[int] = []
+    edges: list[tuple[int, int, int]] = []
+    start = tuple(sorted(home_pid))
+    shape_ids[start] = 0
+    shapes.append(start)
+    parent.append(-1)
+    parent_move.append(-1)
+    frontier = [0]
+    while frontier:
+        nxt = []
+        for s in frontier:
+            occ = shapes[s]
+            for mi, mv in enumerate(geom.moves):
+                sides = [side[pid][mi] for pid in occ]
+                if 0 in sides:
+                    continue                                                  # a piece crosses the cut: blocked
+                new = []
+                for pid, sd in zip(occ, sides):
+                    if sd < 0:
+                        new.append(pid)
+                        continue
+                    img = image_of.get((pid, mi))
+                    if img is None:
+                        verts = p_vertices[pid] @ mv.rotation.T
+                        frames = _turn(p_frames[pid], mv.rotation)
+                        img = placement(p_kind[pid], verts, frames)
+                        image_of[(pid, mi)] = img
+                    new.append(img)
+                key = tuple(sorted(new))
+                t = shape_ids.get(key)
+                if t is None:
+                    t = len(shapes)
+                    if t >= max_shapes:
+                        raise GeometryError(f"more than {max_shapes:,} shapes")
+                    shape_ids[key] = t
+                    shapes.append(key)
+                    parent.append(s)
+                    parent_move.append(mi)
+                    nxt.append(t)
+                edges.append((s, mi, t))
+        frontier = nxt
+
+    # each move as a permutation of the positions; positions a legal move never moves keep their place
+    n = n_positions
+    images = np.full((n_moves, n), -1, dtype=np.int64)
+    for mi in range(n_moves):
+        for pid in range(len(p_vertices)):
+            first, count = p_first[pid], len(p_frames[pid])
+            if side[pid][mi] < 0:
+                images[mi, first:first + count] = np.arange(first, first + count)
+            elif (pid, mi) in image_of:
+                img = image_of[(pid, mi)]
+                where = match_frames(_turn(p_frames[pid], geom.moves[mi].rotation), p_frames[img])
+                images[mi, first:first + count] = p_first[img] + where
+        free_src = np.flatnonzero(images[mi] < 0)
+        used = np.zeros(n, dtype=bool)
+        used[images[mi][images[mi] >= 0]] = True
+        free_dst = np.flatnonzero(~used)
+        if len(free_src) != len(free_dst):
+            raise GeometryError(f"move {geom.moves[mi].name} is not one-to-one on the positions")
+        images[mi, free_src] = free_dst                    # never used by a legal move: only completes a bijection
+
+    colours = len(geom.colours)
+    goal = np.full(n, colours, dtype=np.uint8)
+    for p in range(n_pieces):
+        pid = home_pid[p]
+        where = match_frames(home_frames[stickers_of[p]], p_frames[pid])
+        goal[p_first[pid] + where] = geom.sticker_colour[stickers_of[p]]
+    shape_keys = np.array([np.sort(np.concatenate([np.arange(p_first[pid], p_first[pid] + len(p_frames[pid]))
+                                                   for pid in occ])) for occ in shapes], dtype=np.int32)
+    e = np.array(edges, dtype=np.int64).reshape(-1, 3)
+    order = np.lexsort((e[:, 1], e[:, 0]))
+    e = e[order]
+    edge_ptr = np.concatenate([[0], np.cumsum(np.bincount(e[:, 0], minlength=len(shapes)))])
+    graph = ShapeGraph(keys=shape_keys, parent=np.array(parent), parent_move=np.array(parent_move), edge_ptr=edge_ptr,
+                       edge_move=e[:, 1], edge_target=e[:, 2], num_moves=n_moves,
+                       source={"built_by": "core.geometry.compile_bandaged_geometry", "model": geom.name})
+    inverse = np.array([geom.move_index(m.inverse) for m in geom.moves], dtype=np.intp)
+    checks = graph.check(images, inverse)
+    idx = np.empty(images.shape, dtype=np.intp)
+    for mi in range(n_moves):
+        idx[mi, images[mi]] = np.arange(n)
+    tables = GatherPuzzle(name=geom.name, move_names=tuple(m.name for m in geom.moves), idx=idx,
+                          add=np.zeros(idx.shape, dtype=np.int16), modulus=np.full(n, COLOUR_MODULUS, dtype=np.int16),
+                          goal=goal, inverse=inverse)
+    axes: dict[tuple, int] = {}
+    axis = np.array([axes.setdefault((tuple(np.round(m.normal, 6)), round(m.offset, 6)), len(axes)) for m in geom.moves])
+    partial = PartialPuzzle(tables=tables, empty=colours, rule=graph, tokens=tables.move_names, axis=axis,
+                            source={"model": geom.name, **geom.source})
+
+    # the tables against whole pieces: pieces turn when they are inside a region, and a move is blocked when
+    # a piece crosses its cut; the model's own walks, then random walks of that engine
+    def positions_of(orient: np.ndarray) -> np.ndarray:
+        """Where each sticker is when piece p has orientation orient[p]."""
+        out = np.empty(geom.n_stickers, dtype=np.int64)
+        for p in range(n_pieces):
+            pid = p_index.get((kind[p], _vertex_key(geom.piece_vertices[p] @ orient[p].T)))
+            if pid is None:
+                raise GeometryError("a piece reached a pose the shape search never found")
+            frames = _turn(home_frames[stickers_of[p]], orient[p])
+            out[stickers_of[p]] = p_first[pid] + match_frames(frames, p_frames[pid])
+        return out
+
+    def labelled_after(word: Sequence[int]) -> np.ndarray:
+        where = np.arange(n)
+        for m in word:
+            where = images[m][where]
+        return where
+
+    home_pos = np.empty(geom.n_stickers, dtype=np.int64)
+    for p in range(n_pieces):
+        home_pos[stickers_of[p]] = p_first[home_pid[p]] + match_frames(home_frames[stickers_of[p]], p_frames[home_pid[p]])
+    for k, (names, orient) in enumerate(geom.checks):
+        word = [geom.move_index(x) for x in names]
+        partial.apply_word(goal, word)                                  # raises if the model made a blocked move
+        if not np.array_equal(labelled_after(word)[home_pos], positions_of(orient)):
+            raise GeometryError(f"check walk {k} of the model ends in a different state than the compiled tables")
+    rng = np.random.default_rng(seed)
+    for _ in range(pose_walks):
+        orient = np.tile(np.eye(3), (n_pieces, 1, 1))
+        state = goal.copy()
+        word: list[int] = []
+        for m in rng.integers(0, n_moves, size=80).tolist():
+            mv = geom.moves[m]
+            world = [geom.piece_vertices[p] @ orient[p].T for p in range(n_pieces)]
+            s = [w @ mv.normal - mv.offset for w in world]
+            crossing = any(v.min() < -tol and v.max() > tol for v in s)
+            legal = bool(partial.legal(state[None])[0, m])
+            if legal == crossing:
+                raise GeometryError(f"move {mv.name}: the tables and the whole-piece engine disagree on its legality")
+            if not legal:
+                continue
+            for p in range(n_pieces):
+                if s[p].min() >= -tol:
+                    orient[p] = mv.rotation @ orient[p]
+            state = partial.apply(state[None], m)[0]
+            word.append(m)
+        if not np.array_equal(labelled_after(word)[home_pos], positions_of(orient)):
+            raise GeometryError("the position tables disagree with moving whole pieces")
+
+    report = dict(pieces=n_pieces, stickers=geom.n_stickers, kinds=len(reps), rotations=len(rots),
+                  placements=len(p_vertices), positions=n, model_walks=len(geom.checks), pose_walks=pose_walks, **checks)
+    return partial, report

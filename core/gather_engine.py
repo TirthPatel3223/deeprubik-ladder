@@ -24,6 +24,8 @@ class GatherPuzzle:
     modulus: np.ndarray   # (D,)   reduction modulus per coordinate
     goal: np.ndarray      # (D,)   solved state, uint8
     inverse: np.ndarray   # (M,)   index of the inverse of each move
+    cost: np.ndarray | None = None   # (M,) cost of each move (default 1): a move that stands for a longer
+                                     # sequence, such as a loop of a bandaged puzzle, costs that sequence's length
 
     def __post_init__(self) -> None:
         m, d = self.idx.shape
@@ -34,6 +36,11 @@ class GatherPuzzle:
         assert self.inverse.shape == (m,), "one inverse per move"
         assert np.all(self.inverse[self.inverse] == np.arange(m)), "inverse must be an involution"
         assert np.all((self.idx >= 0) & (self.idx < d)), "gather index out of range"
+        if self.cost is not None:
+            cost = np.asarray(self.cost, dtype=np.int64)
+            assert cost.shape == (m,) and (cost >= 1).all(), "cost must be one positive integer per move"
+            assert np.all(cost[self.inverse] == cost), "a move and its inverse must cost the same"
+            object.__setattr__(self, "cost", cost)
 
     @property
     def num_moves(self) -> int:
@@ -130,4 +137,5 @@ def restrict(puzzle: GatherPuzzle, coords, moves, name: str | None = None) -> Ga
         modulus=puzzle.modulus[coords].copy(),
         goal=puzzle.goal[coords].copy(),
         inverse=inverse,
+        cost=None if puzzle.cost is None else puzzle.cost[moves].copy(),
     )

@@ -40,7 +40,7 @@ class ActionSet:
         words = [tuple(int(m) for m in w) for w in words]
         tables = model.compile_many(words)
         if costs is None:
-            costs = [len(w) for w in words]
+            costs = [model.word_cost(w) for w in words]
         index = {tables[a].tobytes(): a for a in range(len(words))}
         inverse = np.full(len(words), -1, dtype=np.int64)
         for a in range(len(words)):

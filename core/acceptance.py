@@ -68,10 +68,30 @@ class AcceptanceConfig:
                 SearchSchedule.extended(self.max_width, self.weight, self.extended_max_width, self.greedy_weight))
 
 
-def deep_scrambles(cfg: AcceptanceConfig, num_moves: int) -> list[tuple[int, list[int]]]:
-    """(depth, moves) of every test state, drawn exactly as scripts/benchmark_deep_scrambles.py draws them."""
+def deep_scrambles(cfg: AcceptanceConfig, puzzle) -> list[tuple[int, list[int]]]:
+    """(depth, moves) of every test state.
+
+    ``puzzle`` is a puzzle or its number of moves. For an ordinary puzzle (every move always legal) the
+    states are drawn exactly as scripts/benchmark_deep_scrambles.py draws them. For a puzzle whose moves can
+    be blocked (``core/partial.py``) each state is a walk of proposals of which the blocked ones are skipped
+    (``PartialPuzzle.legal_walk``): a symmetric walk, so deep scrambles are close to uniform over the
+    reachable states. It makes as many proposals as, once mixed, make ``depth`` moves on average (``depth``
+    times ``groupoid.proposals_per_move``), so it is as long as an ordinary scramble. Stopping after
+    ``depth`` moves made instead would favour the shapes with many legal moves. State k's walk has its own
+    generator, seeded by (seed, k)."""
+    from core.partial import PartialPuzzle
+
     rng = np.random.default_rng(cfg.seed)
     out = []
+    if isinstance(puzzle, PartialPuzzle):
+        from core.groupoid import proposals_per_move
+
+        scale = proposals_per_move(puzzle)
+        for k in range(cfg.n_states):
+            depth = int(rng.integers(cfg.min_depth, cfg.max_depth + 1))
+            out.append((depth, puzzle.legal_walk(np.random.default_rng((cfg.seed, k)), round(depth * scale))))
+        return out
+    num_moves = puzzle if isinstance(puzzle, (int, np.integer)) else puzzle.num_moves
     for _ in range(cfg.n_states):
         depth = int(rng.integers(cfg.min_depth, cfg.max_depth + 1))
         out.append((depth, rng.integers(0, num_moves, size=depth).tolist()))
@@ -91,17 +111,27 @@ def _free_gpu() -> None:
 def attempt(ladder: Ladder, puzzle: GatherPuzzle, state: np.ndarray, time_limit: float, schedule: SearchSchedule,
             lengths: Callable[[Sequence[int]], dict]) -> dict:
     """One timed solve of a visible state, replayed on the simulator. Returns a JSON-ready record."""
+    from core.partial import IllegalMove
+
     t0 = time.time()
     rec: dict = {"solved": False, "reason": None, "rung": None}
     try:
         word, per_rung = ladder.solve(state, time_limit=time_limit, schedule=schedule)
     except RungFailure as err:
         rec.update(reason=err.reason, rung=err.rung, error=str(err))
+    except IllegalMove as err:
+        rec.update(reason="illegal_move", error=f"the solver made a blocked move: {err}")
     else:
-        if np.array_equal(puzzle.apply_word(state, list(word)), puzzle.goal):
-            rec.update(solved=True, lengths=lengths(word), per_rung=[int(c) for c in per_rung])
+        try:
+            end = puzzle.apply_word(state, list(word))              # a bandaged puzzle checks every move
+        except IllegalMove as err:
+            rec.update(reason="illegal_move", error=f"the solution makes a blocked move: {err}")
         else:
-            rec.update(reason="replay_mismatch", error="the solution does not reach the goal on the reference simulator")
+            if np.array_equal(end, puzzle.goal):
+                rec.update(solved=True, lengths=lengths(word), per_rung=[int(c) for c in per_rung])
+            else:
+                rec.update(reason="replay_mismatch",
+                           error="the solution does not reach the goal on the reference simulator")
     rec["time_s"] = round(time.time() - t0, 3)
     return rec
 
@@ -148,7 +178,7 @@ def run_acceptance(ladder: Ladder, puzzle: GatherPuzzle, cfg: AcceptanceConfig |
             path.write_text(json.dumps(report, indent=1))
 
     standard, extended = cfg.schedules()
-    scrambles = deep_scrambles(cfg, puzzle.num_moves)
+    scrambles = deep_scrambles(cfg, puzzle)
     allowed = cfg.allowed_failures
     if cfg.warmup:
         try:
@@ -177,7 +207,7 @@ def run_acceptance(ladder: Ladder, puzzle: GatherPuzzle, cfg: AcceptanceConfig |
     # -- the decision, with pass 2 when it is allowed ----------------------------------------------------
     states = report["states"]
     failed = [s for s in states if not s["pass1"]["solved"]]
-    bug = any(s["pass1"]["reason"] == "replay_mismatch" for s in states)
+    bug = any(s["pass1"]["reason"] in ("replay_mismatch", "illegal_move") for s in states)
     if len(states) < cfg.n_states or len(failed) > allowed or bug:
         verdict = "FAIL"
     elif not failed:

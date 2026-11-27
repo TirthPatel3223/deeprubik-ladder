@@ -8,6 +8,10 @@ The protocol and what it can show are in core/acceptance.py. The verdict is PASS
 PASS_SLOW (at least 90 within 60 s, the rest within 300 s with wider searches) or FAIL; the exit code is 0
 for the first two and 1 for FAIL. The JSON report is rewritten after every state, so an interrupted run
 resumes; --rerun starts over.
+
+A puzzle whose moves can be blocked (core/partial.py) is tested on its full state space: the ladder works on
+its home-shape puzzle, whose front end is read from ``front/`` beside the run directory of the ladder file
+(scripts/auto.py writes it there: data/auto/<puzzle>/front) or built.
 """
 from __future__ import annotations
 
@@ -20,7 +24,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from core.acceptance import AcceptanceConfig, run_acceptance  # noqa: E402
 from core.fingerprint import puzzle_fingerprint  # noqa: E402
+from core.groupoid import prepare  # noqa: E402
 from core.ladder import Ladder, specs_from_json  # noqa: E402
+from core.notation import PartialNotation  # noqa: E402
 from core.perm_model import build_point_model  # noqa: E402
 from core.structure import analyse  # noqa: E402
 from puzzles.registry import add_puzzle_arguments, entry_from_args  # noqa: E402
@@ -51,7 +57,9 @@ def main() -> None:
     args = ap.parse_args()
 
     entry = entry_from_args(args)
-    puzzle = entry.build()
+    # a bandaged puzzle: the ladder works on its home-shape puzzle (``puzzle``), the test runs on ``full``
+    front_dir = (Path(args.ladder_file).parent.parent if args.ladder_file else Path("data") / "auto" / entry.name) / "front"
+    full, puzzle, front = prepare(entry, cache_dir=front_dir, log=lambda msg: print(msg, flush=True))
     model = build_point_model(puzzle)
     if args.ladder_file:
         saved = json.loads(Path(args.ladder_file).read_text())
@@ -88,7 +96,9 @@ def main() -> None:
                            pass_fraction=args.pass_fraction, beam=args.beam, weight=args.weight,
                            fail_fast=not args.no_fail_fast)
     out = Path(args.out) if args.out else Path("runs") / "acceptance" / f"{entry.name}_{label}.json"
-    report = run_acceptance(ladder, puzzle, cfg, report_path=out, notation=entry.notation(ladder.alg), rerun=args.rerun)
+    solver = ladder if front is None else front.solver(ladder)
+    notation = entry.notation(ladder.alg) if front is None else PartialNotation(full)
+    report = run_acceptance(solver, full, cfg, report_path=out, notation=notation, rerun=args.rerun)
     print(f"report: {out}", flush=True)
     sys.exit(0 if report["verdict"] in ("PASS", "PASS_SLOW") else 1)
 

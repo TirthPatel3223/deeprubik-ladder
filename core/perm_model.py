@@ -22,6 +22,7 @@ marker (the residue equal to the goal value) and 0 otherwise.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Iterable, Sequence
 
@@ -70,6 +71,19 @@ class PointModel:
     def invert_word(self, word: Sequence[int]) -> Word:
         return tuple(int(self.inverse[m]) for m in reversed(word))
 
+    @property
+    def move_cost(self) -> np.ndarray:
+        """(M,) cost of each primitive move: the puzzle's ``cost``, or 1 each."""
+        cost = getattr(self.puzzle, "cost", None)
+        return np.ones(self.num_moves, dtype=np.int64) if cost is None else cost
+
+    def word_cost(self, word: Sequence[int]) -> int:
+        """Cost of a word: its length when every move costs 1 (every puzzle without per-move costs)."""
+        cost = getattr(self.puzzle, "cost", None)
+        if cost is None:
+            return len(word)
+        return int(sum(int(cost[m]) for m in word))
+
     def word_str(self, word: Sequence[int]) -> str:
         return " ".join(self.move_names[m] for m in word)
 
@@ -98,6 +112,9 @@ class PointModel:
 
 
 def build_point_model(puzzle: GatherPuzzle) -> PointModel:
+    if not isinstance(puzzle, GatherPuzzle):
+        raise TypeError(f"build_point_model needs a GatherPuzzle, not a {type(puzzle).__name__}: a puzzle whose "
+                        "moves can be blocked is first reduced to its home-shape puzzle (core.groupoid.prepare)")
     idx, add, modulus = puzzle.idx, puzzle.add, puzzle.modulus
     m, d = idx.shape
 
@@ -177,15 +194,26 @@ def concat_reduce(a: Sequence[int], b: Sequence[int], inverse: np.ndarray) -> Wo
     return tuple(a) + tuple(int(x) for x in b[i:])
 
 
+def cycle_order(perm: np.ndarray, points: Sequence[int] | None = None) -> int:
+    """Order of a permutation (a gather table), or of its action on ``points`` (a union of its cycles): the
+    lcm of the lengths of the cycles through those points. Repeating the permutation until it returns gives
+    the same number, but takes as many steps as the order (a loop of a bandaged puzzle can have order 10^6)."""
+    perm = np.asarray(perm)
+    seen = np.zeros(len(perm), dtype=bool)
+    order = 1
+    for start in (range(len(perm)) if points is None else points):
+        start = int(start)
+        if seen[start]:
+            continue
+        length, j = 0, start
+        while not seen[j]:
+            seen[j] = True
+            j = int(perm[j])
+            length += 1
+        order = order * length // math.gcd(order, length)
+    return order
+
+
 def move_orders(model: PointModel) -> list[int]:
     """Order of each primitive move as a permutation of the points."""
-    orders = []
-    ident = model.identity()
-    for m in range(model.num_moves):
-        table = model.gens[m].copy()
-        k = 1
-        while not np.array_equal(table, ident):
-            table = table[model.gens[m]]
-            k += 1
-        orders.append(k)
-    return orders
+    return [cycle_order(model.gens[m]) for m in range(model.num_moves)]

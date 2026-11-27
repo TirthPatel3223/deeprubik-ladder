@@ -238,10 +238,15 @@ runs/v3_accept_tangram_original_table.log]`.
   finds gaps that affect at least about 3% of states.
 - **The walk-length rule is calibrated on four rungs** (3.5 x the mixing length). A wrong guess is repaired by
   the autopilot, at the cost of training time.
-- **The puzzles it can take.** Every move must be a permutation of positions (always legal); bandaged and
-  jumbling puzzles are outside the method. From a 3D model, `core/geometry.py` compiles moves that rotate one
-  half-space; geared moves (several parts turning by different angles) and curved cuts need a compiler
-  extension, once per kind of mechanism. The solved state must be unique (a fixed frame).
+- **The puzzles it can take.** Every move is a permutation of positions. Moves that are legal only in some
+  states (bandaged and jumbling puzzles) are taken when the move just made can always be undone:
+  - they are reduced first, to a shape graph and an ordinary puzzle on loops (`docs/bandaged.md`), and the
+    stages above run on that;
+  - legality comes from blockers in a tables file, a flat-cut 3D model, or a simulator's exported shape
+    graph.
+  From a 3D model, `core/geometry.py` compiles moves that rotate one half-space. Geared moves (several parts
+  turning by different angles) and curved cuts need a compiler extension, or the simulator's own export,
+  once per kind of mechanism. The solved state must be unique (a fixed frame).
 - **Scale.** Macros come from meet in the middle to radius 7 (at most 2 million elements) and from Schreier
   generators of table rungs; exact tables need a 63-bit key and at most 60 million cosets; beams go up to
   131,072 wide on a 12 GB GPU.

@@ -82,6 +82,48 @@ class Notation:
         return ", ".join(f"{v} {k}" for k, v in self.lengths(word).items())
 
 
+class PartialNotation:
+    """Notation for the moves of a bandaged or jumbling puzzle (``core/partial.py``).
+
+    Every move is written by its token, one per move, exactly as made. Nothing is merged or reordered:
+    on a puzzle whose moves can be blocked, rewriting a word by group identities (``WordAlgebra.reduce``
+    merges runs by the permutation's order) can make a step illegal. Such a puzzle also has no point model
+    to build a word algebra from, by design. The length is the number of moves. Same interface as
+    ``Notation`` (``format``, ``parse``, ``lengths``, ``describe``, ``names``, ``legend``)."""
+
+    def __init__(self, partial, legend: str = "") -> None:
+        self.partial = partial
+        self.alg = None
+        self.names = tuple(partial.move_names)
+        self.tokens = tuple(partial.tokens) if partial.tokens is not None else self.names
+        self.metrics = (("turns", lambda _alg, word: len(word)),)
+        self.legend = legend or "Each move is written as it is made, one token per move."
+
+    def format(self, word: Sequence[int]) -> str:
+        return " ".join(self.tokens[m] for m in word)
+
+    def parse(self, text: str) -> list[int]:
+        """Move names, or tokens where a token names one move only."""
+        by_token: dict[str, list[int]] = {}
+        for i, t in enumerate(self.tokens):
+            by_token.setdefault(t, []).append(i)
+        out: list[int] = []
+        for token in text.replace(",", " ").split():
+            if token in self.names:
+                out.append(self.names.index(token))
+            elif len(by_token.get(token, [])) == 1:
+                out.append(by_token[token][0])
+            else:
+                raise ValueError(f"cannot read move {token!r}: use one of the move names {' '.join(self.names)}")
+        return out
+
+    def lengths(self, word: Sequence[int]) -> dict[str, int]:
+        return {name: fn(None, word) for name, fn in self.metrics}
+
+    def describe(self, word: Sequence[int]) -> str:
+        return ", ".join(f"{v} {k}" for k, v in self.lengths(word).items())
+
+
 class PlainNotation(Notation):
     """For puzzles read from files: each move is written by its own name, one token per move, so any move
     names work (several letters, digits, primes). A move made twice is written twice."""
