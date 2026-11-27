@@ -242,6 +242,17 @@ A state is one uint8 row, [quotient S | visible D].
   - The student's V on every child gave 12.75 on 8 states, where the teacher gave 12.5.
   - Every search solved every state. With kappa 1 the Q head is one move off optimal on average, the limit of
     the `tests/test_whole.py` criterion. Re-valuing the 2 x width best children closes most of the gap.
+- **Q-learning works end to end on the toy** (`core/token_q.py`, `scripts/train_tokens.py`).
+  `[measured: python scripts/train_tokens.py --puzzle toy --ladder table --radius 4 --baseline none --minutes 4
+  --beam 256 --d 64 --layers 3 ...]`
+  - From scratch, every one of the 16 test states is solved after one minute, at cost about 14.7 against the
+    optimum's 12.56.
+  - **The targets are biased high.** The exact cost-to-go of the sampled training states averages 12.85; the
+    trained network's V averages 15.16, which is +2.3 with RMS error 3.6.
+  - The pure double estimator (r's target = y at the online network's greedy action) was worse: its greedy
+    targets averaged 18-19. The default is now the least target among the online network's top 4 children.
+    That is a minimum over 4 values, not over hundreds, which was the Maltese's downward drift.
+  - This trade-off between upward and downward bias is the thing to watch in Gate B.
 
 ## Sources
 

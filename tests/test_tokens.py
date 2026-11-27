@@ -192,3 +192,35 @@ def test_search_ranking_children_by_exact_scores_is_optimal(toy_whole) -> None:
             assert cost == pytest.approx(float(exact(start[None])[0]))
             word = [m for a in acts for m in wp.actions.words[a]]
             assert np.array_equal(puzzle.apply_word(vis, word), puzzle.goal)
+
+
+def test_q_learning_targets_with_exact_values_are_exact(toy_whole, toy_states) -> None:
+    from core.token_q import TokenQ, TokenQConfig
+
+    puzzle, ladder, wp, spec = toy_whole
+    tp = TorchPair(wp, spec, DEVICE)
+    _, keys, J = exact_values(wp)
+    q = wp.quotient
+    s = tp.n_slots
+
+    def exact(states: torch.Tensor) -> torch.Tensor:
+        pos = np.searchsorted(keys, q.pack(states[:, :s].cpu().numpy()))
+        return torch.as_tensor(J[pos], dtype=torch.float32, device=states.device)
+
+    ref = WholeValue(wp, WholeConfig(baseline="none", res_dim=32, num_blocks=1), device=DEVICE, log=_quiet)
+    trainer = TokenQ(tp, _random_net(), TorchBaseline("none", (), tp.tw), PhaseSampler(tp, ref.cfg, _quiet),
+                     TokenQConfig(top=3, explore=2, v_target="greedy"), log=_quiet)
+    data = trainer.targets(toy_states, child_value=exact)
+    assert set(data) <= set(range(tp.K)) and data
+    for k, (par, pos, y, y_v) in data.items():
+        kids = tp.step_all_phase(par, k)                                              # (n, A_k, S + D)
+        chosen = kids[torch.arange(par.shape[0], device=DEVICE)[:, None], pos]        # (n, m, S + D)
+        want = tp.costs[k][pos] + exact(chosen.reshape(-1, chosen.shape[-1])).reshape(pos.shape)
+        assert torch.allclose(y, want)
+        qon, _ = trainer.online.q_values(par, k)
+        greedy = qon.gather(1, pos[:, :1]).squeeze(1)                                  # ties broken either way
+        assert torch.allclose(greedy, qon.min(1).values) and torch.equal(y_v, y[:, 0])  # V's target: the greedy child
+
+    trainer.cfg.v_target = "min_top"
+    for k, (par, pos, y, y_v) in trainer.targets(toy_states, child_value=exact).items():
+        assert torch.equal(y_v, y[:, :3].min(1).values)                                # the best of the top 3
