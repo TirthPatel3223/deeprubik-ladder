@@ -6,11 +6,21 @@ The protocol (every number is a field of ``AcceptanceConfig``):
    states as ``scripts/benchmark_deep_scrambles.py``). Scrambles this deep are effectively uniform random
    states, so every part of the state space the ladder has to cover is represented.
 2. One untimed warm-up solve, so one-time GPU set-up is not charged to the first state.
-3. Pass 1: each state gets 60 s with the standard search schedule, and every solution is replayed on the
-   reference simulator. Once more than 10 states have failed the verdict is decided and the pass stops.
-4. All 100 solved: PASS. At least 90 solved: pass 2 gives each unsolved state 300 s with the extended
-   schedule (a greedier search, then wider beams: the same search given more time would fail the same
-   way). All of them solved then: PASS_SLOW, otherwise FAIL. Fewer than 90 solved: FAIL.
+3. Pass 1: each state gets 60 s x ``time_scale(puzzle)`` with the standard search schedule, and every solution
+   is replayed on the reference simulator. Once more than 10 states have failed the verdict is decided and the
+   pass stops.
+4. All 100 solved: PASS. At least 90 solved: pass 2 gives each unsolved state 300 s x ``time_scale(puzzle)``
+   with the extended schedule (a greedier search, then wider beams: the same search given more time would
+   fail the same way). All of them solved then: PASS_SLOW, otherwise FAIL. Fewer than 90 solved: FAIL.
+
+**The time limits scale with the puzzle** (``time_scale``). 60 s was set on the Tangram Cube Extreme, which has
+120 coordinates and 10^28.7 states. Any other puzzle gets 60 s times the following, never less than 60 s:
+- its number of coordinates over 120: the work per state, since a search values every sticker or token of
+  every state;
+- the digits of its state count over 28.7: roughly the length of a solution.
+
+So the Tangram keeps 60 s and the Maltese Gear Cube (144 coordinates, 10^70.0 states) gets 176 s. A limit given
+explicitly is used as it is.
 5. A state outside a table rung is a coverage gap that no search can fix, so pass 2 skips it; a solution
    that does not replay is a bug. Either one makes the verdict FAIL.
 
@@ -27,7 +37,7 @@ import json
 import math
 import time
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Callable, Sequence
 
@@ -40,6 +50,68 @@ from core.search_schedule import SearchSchedule
 
 FORMAT = "acceptance/1"
 
+BASE_TIME_LIMIT = 60.0              # pass 1, seconds per state on the reference puzzle
+BASE_EXTENDED_TIME_LIMIT = 300.0    # pass 2
+REFERENCE_COORDINATES = 120         # the Tangram Cube Extreme, on which 60 s was set ...
+REFERENCE_DIGITS = 28.68            # ... and log10 of its 4.75 x 10^28 states
+STATE_SPACE_CACHE = Path("data") / "cache" / "state_space.json"
+
+
+def log10_states(puzzle) -> float | None:
+    """log10 of the number of states the moves reach, with every piece told apart.
+
+    This is the order of the group the moves generate on the labelled points of core/perm_model.py, computed
+    exactly by Schreier-Sims (``core.groupoid.group_order``). It takes 0.6 s on the Tangram Cube Extreme
+    (10^28.7) and 28 s on the Maltese Gear Cube (10^70.0), so results are cached by the puzzle's fingerprint in
+    ``STATE_SPACE_CACHE``. Returns None for a puzzle whose moves can be blocked (core/partial.py), which has no
+    such group."""
+    from core.partial import PartialPuzzle
+
+    if isinstance(puzzle, PartialPuzzle):
+        return None
+    key = puzzle_fingerprint(puzzle)
+    try:
+        cache = json.loads(STATE_SPACE_CACHE.read_text()) if STATE_SPACE_CACHE.exists() else {}
+    except (OSError, ValueError):
+        cache = {}
+    if key not in cache:
+        from core.groupoid import group_order
+        from core.perm_model import build_point_model
+
+        model = build_point_model(puzzle)
+        cache[key] = math.log10(group_order(list(model.gens), model.n))
+        try:
+            STATE_SPACE_CACHE.parent.mkdir(parents=True, exist_ok=True)
+            STATE_SPACE_CACHE.write_text(json.dumps(cache, indent=1))
+        except OSError:
+            pass
+    return float(cache[key])
+
+
+def time_scale(puzzle) -> float:
+    """How much longer than on the reference puzzle a solve of this puzzle may take (module docstring): its
+    coordinates over 120 times the digits of its state count over 28.68, at least 1. A puzzle without a state
+    count (a bandaged one) is scaled by its coordinates alone."""
+    scale = len(np.asarray(puzzle.goal).reshape(-1)) / REFERENCE_COORDINATES
+    digits = log10_states(puzzle)
+    if digits is not None:
+        scale *= digits / REFERENCE_DIGITS
+    return max(1.0, scale)
+
+
+def solve_time_limit(puzzle, base: float = BASE_TIME_LIMIT) -> float:
+    """``base`` seconds per state, scaled by ``time_scale``: the limit of the test searches during training."""
+    return round(base * time_scale(puzzle), 1)
+
+
+def resolve_time_limits(cfg: "AcceptanceConfig", puzzle) -> "AcceptanceConfig":
+    """``cfg`` with each unset time limit replaced by its base value scaled by ``time_scale``."""
+    if cfg.time_limit is not None and cfg.extended_time_limit is not None:
+        return cfg
+    return replace(cfg, time_limit=cfg.time_limit if cfg.time_limit is not None else solve_time_limit(puzzle),
+                   extended_time_limit=(cfg.extended_time_limit if cfg.extended_time_limit is not None
+                                        else solve_time_limit(puzzle, BASE_EXTENDED_TIME_LIMIT)))
+
 
 @dataclass
 class AcceptanceConfig:
@@ -47,9 +119,9 @@ class AcceptanceConfig:
     min_depth: int = 2000
     max_depth: int = 5000
     seed: int = 42
-    time_limit: float = 60.0               # pass 1, seconds per state
+    time_limit: float | None = None        # pass 1, seconds per state; None: 60 s x time_scale(puzzle)
     pass_fraction: float = 0.90            # solved in pass 1 to get a pass 2
-    extended_time_limit: float = 300.0     # pass 2, seconds per remaining state
+    extended_time_limit: float | None = None   # pass 2, seconds per remaining state; None: 300 s x time_scale
     beam: int = 4096                       # standard schedule: beam, then 8x wider up to max_width
     weight: float = 0.3
     max_width: int = 32768
@@ -149,7 +221,7 @@ def run_acceptance(ladder: Ladder, puzzle: GatherPuzzle, cfg: AcceptanceConfig |
                    log: Callable[[str], None] | None = None) -> dict:
     """Run the protocol in the module docstring. Returns the report: per-state records, ``verdict`` (PASS,
     PASS_SLOW or FAIL) and ``summary``."""
-    cfg = cfg or AcceptanceConfig()
+    cfg = resolve_time_limits(cfg or AcceptanceConfig(), puzzle)
     log = log or (lambda msg: print(msg, flush=True))
     if not ladder.ready():
         raise RuntimeError("the ladder is not complete: build it and train its learned rungs first")

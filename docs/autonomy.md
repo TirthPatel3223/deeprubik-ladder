@@ -37,10 +37,12 @@ ladder's `gear_col` problem, made into a rule:
 
 1. 100 states, each scrambled with a number of random moves uniform in 2000..5000 (seed 42; the same states
    as `scripts/benchmark_deep_scrambles.py`), after one untimed warm-up solve.
-2. Pass 1: 60 s per state. Every solution is replayed on the reference simulator. Once more than 10 states
+2. Pass 1: 60 s per state, scaled up for puzzles larger than the Tangram Cube Extreme (its coordinates and
+   the digits of its state count against the Tangram's: `core.acceptance.time_scale`, so the Maltese gets
+   176 s). Every solution is replayed on the reference simulator. Once more than 10 states
    have failed the verdict is decided and the test stops.
-3. All 100 solved: **PASS**. At least 90: each unsolved state gets 300 s with a stronger search (a greedier
-   search, then beams up to 131,072 wide; the same search given more time would fail the same way). All
+3. All 100 solved: **PASS**. At least 90: each unsolved state gets 300 s (scaled the same way) with a stronger
+   search (a greedier search, then beams up to 131,072 wide; the same search given more time would fail the same way). All
    solved then: **PASS_SLOW**; otherwise **FAIL**. Fewer than 90: **FAIL**.
 4. A state outside an exact table is a gap that no search can close, and a solution that does not replay is
    a bug; either is a FAIL. Failures are reported by rung and reason (`outside_table`, `search_exhausted`,

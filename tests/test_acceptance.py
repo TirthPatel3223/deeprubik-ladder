@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 from types import SimpleNamespace
 
 import numpy as np
@@ -112,3 +113,22 @@ def test_the_real_toy_ladder_passes(toy) -> None:
     assert report["verdict"] == "PASS"
     assert report["summary"]["lengths"]["moves"]["max"] <= 14 + 20       # place (<= 14) then twist
     assert np.isfinite(report["summary"]["time_s"]["max"])
+
+
+def test_time_limits_scale_with_the_puzzle(toy, monkeypatch) -> None:
+    import core.acceptance as acc
+
+    puzzle = toy[0]
+    assert acc.log10_states(puzzle) == pytest.approx(math.log10(29_160))       # the toy's exact state count
+    assert acc.time_scale(puzzle) == 1.0 and acc.solve_time_limit(puzzle) == 60.0   # a small puzzle keeps 60 s
+    cfg = acc.resolve_time_limits(AcceptanceConfig(), puzzle)
+    assert (cfg.time_limit, cfg.extended_time_limit) == (60.0, 300.0)
+    fixed = acc.resolve_time_limits(AcceptanceConfig(time_limit=7.0, extended_time_limit=9.0), puzzle)
+    assert (fixed.time_limit, fixed.extended_time_limit) == (7.0, 9.0)           # explicit limits are kept
+
+    class Big:                                                                   # the Maltese's size and count
+        goal = np.zeros(144, dtype=np.uint8)
+
+    monkeypatch.setattr(acc, "log10_states", lambda _p: 69.95)
+    assert acc.time_scale(Big()) == pytest.approx(144 / 120 * 69.95 / 28.68)     # 2.93
+    assert acc.solve_time_limit(Big()) == pytest.approx(175.6, abs=0.1)

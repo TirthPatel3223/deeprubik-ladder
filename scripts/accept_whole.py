@@ -56,7 +56,8 @@ def main() -> None:
     ap.add_argument("--rerun", action="store_true")
     defaults = AcceptanceConfig()
     ap.add_argument("--n", type=int, default=defaults.n_states)
-    ap.add_argument("--time-limit", type=float, default=defaults.time_limit)
+    ap.add_argument("--time-limit", type=float, default=defaults.time_limit,
+                    help="seconds per state (default: 60 s scaled by the puzzle's size)")
     ap.add_argument("--beam", type=int, default=defaults.beam)
     ap.add_argument("--weight", type=float, default=defaults.weight)
     ap.add_argument("--no-fail-fast", action="store_true")

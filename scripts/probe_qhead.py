@@ -49,7 +49,7 @@ import torch.nn.functional as F
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from core.acceptance import AcceptanceConfig, deep_scrambles  # noqa: E402
+from core.acceptance import AcceptanceConfig, deep_scrambles, solve_time_limit  # noqa: E402
 from core.ladder import Ladder  # noqa: E402
 from core.perm_model import build_point_model  # noqa: E402
 from core.search_schedule import SearchTimeout  # noqa: E402
@@ -224,11 +224,11 @@ def main() -> None:
     ap.add_argument("--diag-every", type=float, default=0.0,
                     help="minutes between Q-head diagnostics on 500 held-out states per phase during training; 0 = off")
     ap.add_argument("--width", type=int, default=4096)
-    ap.add_argument("--time", type=float, default=60.0, help="seconds per test state")
+    ap.add_argument("--time", type=float, default=None, help="seconds per test state (default: 60 s scaled by the puzzle's size, core.acceptance.solve_time_limit)")
     ap.add_argument("--kappas", default="1,2,4")
     ap.add_argument("--b-states", type=int, default=4, help="test states for the student's V on every child")
     ap.add_argument("--b-width", type=int, default=1024)
-    ap.add_argument("--b-time", type=float, default=600.0)
+    ap.add_argument("--b-time", type=float, default=None, help="seconds per state of search B (default: 10 x --time)")
     ap.add_argument("--test-states", type=int, default=16)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--load", default=None, help="evaluate this saved student instead of training one (its own size)")
@@ -244,6 +244,10 @@ def main() -> None:
     ladder = Ladder(model, analyse(model), entry.ladders()[args.ladder], mitm_radius=radius, log=lambda _m: None)
     ladder.build(cache_dir=entry.cache_dir(args.ladder, radius))
     notation = entry.notation(ladder.alg)
+    if args.time is None:
+        args.time = solve_time_limit(puzzle)
+    if args.b_time is None:
+        args.b_time = 10 * args.time
     wp = WholePuzzle(ladder, mask="rung")
     frames, empty = frames_for(entry.name)
     t0 = time.time()

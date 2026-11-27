@@ -40,8 +40,10 @@ def main() -> None:
     ap.add_argument("--test-states", type=int, default=t.test_states, help="test states per learned rung")
     ap.add_argument("--repair-rounds", type=int, default=AutoConfig.repair_rounds)
     ap.add_argument("--accept-n", type=int, default=a.n_states)
-    ap.add_argument("--accept-time-limit", type=float, default=a.time_limit)
-    ap.add_argument("--accept-extended-time-limit", type=float, default=a.extended_time_limit)
+    ap.add_argument("--accept-time-limit", type=float, default=a.time_limit,
+                    help="seconds per acceptance state (default: 60 s scaled by the puzzle's size)")
+    ap.add_argument("--accept-extended-time-limit", type=float, default=a.extended_time_limit,
+                    help="seconds per state of the second pass (default: 300 s scaled)")
     ap.add_argument("--stop-after", choices=("build",), default=None,
                     help="'build': design and build the ladder, train nothing (corpus preparation)")
     args = ap.parse_args()

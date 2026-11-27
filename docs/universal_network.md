@@ -422,6 +422,32 @@ and the phased search, and nothing else.
     earlier greedy targets of 18-19 came from a different run.)
   - **Gate B uses `--top 8 --all-below 8`**: the least of the online top 8, and every action where a phase has at
     most 8. On the Tangram that is the frame phase's 7, which then gets the exact one-step backup.
+- **Ranking loss and learning-rate decay, at Gate A's size**
+  `[measured: probe_qhead.py --minutes 60 --d 192 --layers 4 --rank-weight 0.2 --rank-tau 0.15 --lr-decay cosine
+  --diag-every 5 --tag rank_decay_192x4_60min; data/universal/probe/tangram_extreme/rank_decay_192x4_60min.json]`.
+  Same student, teacher, data and time as Gate A; only these two changed.
+
+  | Search, 16 test states | Gate A: 1.86 M, 60 min | Larger: 4.88 M, 180 min | Rank + decay: 1.86 M, 60 min |
+  |---|---|---|---|
+  | Q head, kappa 1 | 93.4 (10.2 s) | 86.8 (15.5 s) | **85.8 (8.7 s)** |
+  | Q head, kappa 2 | 90.6 (28.1 s) | 84.4 (44.2 s) | **85.2 (24.3 s)** |
+
+  - The two changes match 2.6x the parameters plus 3x the training, and the search is twice as fast.
+  - Diagnostics, large phase:
+    - Q head: regret 2.28, recall@8 0.48, centred RMS 1.61. The larger student reached 2.29, 0.44 and 1.60.
+    - V on children: regret 1.63, recall@8 0.67.
+  - Frame phase: the Q head's regret fell from 0.71 to 0.38.
+  - Losses at the end: r 0.026 and centred 0.022, against Gate A's 0.069 and 0.030.
+  - The periodic diagnostics show the effect head improving through the run: recall@8 0.25 at step 1,700, 0.40
+    at 11,900, 0.49 at 18,500.
+  - Still 7 steps behind the teacher (78.3), so Gate A's 3-step criterion is not met. Gate B uses both changes.
+- **Time limits now scale with the puzzle** (`core.acceptance.time_scale`). The limit is 60 s x (coordinates /
+  120) x (digits of the state count / 28.68), at least 60 s.
+  - The Tangram keeps 60 s, and the Maltese gets 176 s (144 coordinates, 10^70.0 states).
+  - The state count is exact (Schreier-Sims on the labelled points) and cached by fingerprint in
+    `data/cache/state_space.json`.
+  - The scaling applies to the acceptance test and to every training script's test searches. An explicit limit is
+    kept as given.
   - Two changes to try next, on the same 1-hour probe as Gate A; both are off by default:
     - **A listwise ranking loss** (`--rank-weight`, `core.token_q.rank_loss`). The centred loss weighs all 163
       actions alike, though a search needs only the best few in order. The ranking loss is a KL divergence

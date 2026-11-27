@@ -28,7 +28,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from core.acceptance import AcceptanceConfig, deep_scrambles  # noqa: E402
+from core.acceptance import AcceptanceConfig, deep_scrambles, solve_time_limit  # noqa: E402
 from core.ladder import Ladder, RungFailure  # noqa: E402
 from core.perm_model import build_point_model  # noqa: E402
 from core.structure import analyse  # noqa: E402
@@ -95,7 +95,7 @@ def main() -> None:
     ap.add_argument("--minutes", type=float, default=180.0, help="training time cap, over resumes")
     ap.add_argument("--round-minutes", type=float, default=10.0, help="training time between two tests")
     ap.add_argument("--test-states", type=int, default=16)
-    ap.add_argument("--test-time", type=float, default=60.0, help="seconds per test state")
+    ap.add_argument("--test-time", type=float, default=None, help="seconds per test state (default: 60 s scaled by the puzzle's size, core.acceptance.solve_time_limit)")
     ap.add_argument("--beam", type=int, default=4096)
     ap.add_argument("--weight", type=float, default=0.3)
     ap.add_argument("--res-dim", type=int, default=1000)
@@ -143,6 +143,8 @@ def main() -> None:
     ladder.build(cache_dir=cache)
     notation = entry.notation(ladder.alg)
     metric = notation.metrics[0][0]
+    if args.test_time is None:
+        args.test_time = solve_time_limit(puzzle)
     tag = f"{args.ladder}_{args.baseline}" + ("" if args.mask == "rung" else f"_{args.mask}")
     out = Path(args.out) if args.out else Path("data") / "whole" / entry.name / f"{tag}.pt"
     best_path = out.with_name(out.stem + ".best.pt")

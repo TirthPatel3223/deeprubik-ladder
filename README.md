@@ -46,7 +46,8 @@ python scripts/auto.py --puzzle maltese --ladder learned   # a registered hand-w
 
 It analyses the move tables, designs the ladder, builds the macros and exact tables, trains each value
 network until it solves the states the solver hands it, and runs the acceptance test: 100 states scrambled
-with 2000 to 5000 random moves, 60 s each, and 300 s with a stronger search for at most 10 of them. Every
+with 2000 to 5000 random moves, 60 s each, and 300 s with a stronger search for at most 10 of them (both
+scaled up for puzzles larger than the Tangram Cube Extreme: `core.acceptance.time_scale`). Every
 stage resumes, and everything is written under `data/auto/`. How each decision is made, and what the runs
 measured, is in `docs/autonomy.md`. `python scripts/accept.py --puzzle maltese` runs the acceptance test alone.
 

@@ -30,7 +30,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from core.acceptance import AcceptanceConfig, deep_scrambles  # noqa: E402
+from core.acceptance import AcceptanceConfig, deep_scrambles, solve_time_limit  # noqa: E402
 from core.ladder import Ladder  # noqa: E402
 from core.perm_model import build_point_model  # noqa: E402
 from core.structure import analyse  # noqa: E402
@@ -53,7 +53,7 @@ def main() -> None:
     ap.add_argument("--minutes", type=float, default=180.0)
     ap.add_argument("--round-minutes", type=float, default=15.0)
     ap.add_argument("--test-states", type=int, default=16)
-    ap.add_argument("--test-time", type=float, default=60.0)
+    ap.add_argument("--test-time", type=float, default=None, help="seconds per test state (default: 60 s scaled by the puzzle's size, core.acceptance.solve_time_limit)")
     ap.add_argument("--beam", type=int, default=4096)
     ap.add_argument("--weight", type=float, default=0.3)
     ap.add_argument("--rerank", type=int, default=2)
@@ -86,6 +86,7 @@ def main() -> None:
     ladder.build(cache_dir=entry.cache_dir(args.ladder, args.radius))
     notation = entry.notation(ladder.alg)
     metric = notation.metrics[0][0]
+    test_time = args.test_time if args.test_time is not None else solve_time_limit(puzzle)
     wp = WholePuzzle(ladder, mask="rung")
     frames, empty = frames_for(entry.name)
     spec = build_token_spec(wp, frames, empty, name=entry.name)
@@ -133,7 +134,7 @@ def main() -> None:
     log(f"{entry.title}: {spec.n_tokens} tokens, {spec.n_actions} actions, phases "
         + ", ".join(f"{p.name} {len(p.actions)}" for p in wp.phases)
         + f"; network {sum(p.numel() for p in net.parameters()) / 1e6:.2f} M parameters {asdict(net_cfg)}; "
-        f"baseline {args.baseline} {costs}; walks {wcfg.depths}, mixing {wcfg.mix_walks}")
+        f"baseline {args.baseline} {costs}; walks {wcfg.depths}, mixing {wcfg.mix_walks}; tests {test_time:g} s per state")
 
     max_steps = int(max(200, 4 * sum(wcfg.depths)))
     solver = TokenSolver(ladder, trainer.online, rerank=args.rerank, max_steps=max_steps)
@@ -161,7 +162,7 @@ def main() -> None:
         span = min(60 * args.round_minutes, 60 * args.minutes - record["train_seconds"])
         trainer.train(max_updates=10**9, time_limit=span, checkpoint=out, log_every=5)
         record["train_seconds"] += time.time() - t0
-        test = run_tests(token_solve, puzzle, scrambles, notation.lengths, metric, args.test_time)
+        test = run_tests(token_solve, puzzle, scrambles, notation.lengths, metric, test_time)
         test.update(update=trainer.update, minutes=round(record["train_seconds"] / 60, 1))
         record["tests"].append(test)
         line = f"test after {test['minutes']:.0f} min (update {trainer.update}): solved {test['solved']:.0%} of {test['tested']}/{test['n']}"

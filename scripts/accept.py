@@ -47,8 +47,8 @@ def main() -> None:
     ap.add_argument("--min-depth", type=int, default=defaults.min_depth)
     ap.add_argument("--max-depth", type=int, default=defaults.max_depth)
     ap.add_argument("--seed", type=int, default=defaults.seed)
-    ap.add_argument("--time-limit", type=float, default=defaults.time_limit, help="seconds per state, pass 1")
-    ap.add_argument("--extended-time-limit", type=float, default=defaults.extended_time_limit, help="seconds per state, pass 2")
+    ap.add_argument("--time-limit", type=float, default=defaults.time_limit, help="seconds per state, pass 1 (default: 60 s scaled by the puzzle's size)")
+    ap.add_argument("--extended-time-limit", type=float, default=defaults.extended_time_limit, help="seconds per state, pass 2 (default: 300 s scaled by the puzzle's size)")
     ap.add_argument("--pass-fraction", type=float, default=defaults.pass_fraction, help="solved in pass 1 to get a pass 2")
     ap.add_argument("--beam", type=int, default=defaults.beam)
     ap.add_argument("--weight", type=float, default=defaults.weight,

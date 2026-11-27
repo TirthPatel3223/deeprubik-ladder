@@ -26,7 +26,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from core.acceptance import AcceptanceConfig, deep_scrambles  # noqa: E402
+from core.acceptance import AcceptanceConfig, deep_scrambles, solve_time_limit  # noqa: E402
 from core.ladder import RungFailure  # noqa: E402
 from core.token_multi import MultiTokenQ, corpus_task, progress_weights, registered_task, size_weights  # noqa: E402
 from core.token_net import TokenNet, TokenNetConfig  # noqa: E402
@@ -68,7 +68,8 @@ def main() -> None:
     ap.add_argument("--puzzles-per-update", type=int, default=4)
     ap.add_argument("--temperature", type=float, default=0.3)
     ap.add_argument("--test-states", type=int, default=8)
-    ap.add_argument("--test-time", type=float, default=30.0)
+    ap.add_argument("--test-time", type=float, default=None,
+                    help="seconds per screening state (default: 30 s scaled by each puzzle's size)")
     ap.add_argument("--beam", type=int, default=1024)
     ap.add_argument("--rerank", type=int, default=2)
     ap.add_argument("--d", type=int, default=192)
@@ -127,7 +128,8 @@ def main() -> None:
         record["train_seconds"] += time.time() - t0
         tests = {}
         for t in tasks:
-            res = screen(t, trainer.q[t.name].online, args.test_states, args.beam, args.rerank, args.test_time)
+            limit = args.test_time if args.test_time is not None else solve_time_limit(t.ladder.model.puzzle, 30.0)
+            res = screen(t, trainer.q[t.name].online, args.test_states, args.beam, args.rerank, limit)
             tests[t.name] = res
             t.record["last_test"] = res
             if res["solved"] >= 1.0 and res["mean_cost"] is not None:

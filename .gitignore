@@ -17,6 +17,7 @@ data/partial/
 data/tokens/
 data/universal/
 data/corpus/
+data/cache/
 archive/checkpoints/
 archive/data/
 *.pt
