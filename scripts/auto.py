@@ -42,17 +42,19 @@ def main() -> None:
     ap.add_argument("--accept-n", type=int, default=a.n_states)
     ap.add_argument("--accept-time-limit", type=float, default=a.time_limit)
     ap.add_argument("--accept-extended-time-limit", type=float, default=a.extended_time_limit)
+    ap.add_argument("--stop-after", choices=("build",), default=None,
+                    help="'build': design and build the ladder, train nothing (corpus preparation)")
     args = ap.parse_args()
 
     entry = entry_from_args(args, default="maltese")
     cfg = AutoConfig(ladder=args.ladder, radius=args.radius, propose_radius=args.propose_radius,
-                     repair_rounds=args.repair_rounds,
+                     repair_rounds=args.repair_rounds, stop_after=args.stop_after,
                      train=replace(t, max_minutes=args.rung_minutes, round_minutes=args.round_minutes,
                                    test_states=args.test_states),
                      accept=replace(a, n_states=args.accept_n, time_limit=args.accept_time_limit,
                                     extended_time_limit=args.accept_extended_time_limit))
     summary = run_auto(entry, args.out, cfg)
-    sys.exit(0 if summary.get("verdict") in ("PASS", "PASS_SLOW") else 1)
+    sys.exit(0 if summary.get("verdict") in ("PASS", "PASS_SLOW", "BUILT") else 1)
 
 
 if __name__ == "__main__":

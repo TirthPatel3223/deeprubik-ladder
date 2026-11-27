@@ -49,6 +49,8 @@ class AutoConfig:
     table_budget: int = 10_000_000        # largest coset count the design gives an exact table
     repair_rounds: int = 2
     repair_minutes: float = 60.0          # training per failing rung and repair round
+    stop_after: str | None = None         # "build": design and build the ladder (macros, phases, exact tables), train
+                                          # nothing (preparing a corpus for the token network, docs/universal_network.md)
     train: AutoTrainConfig = field(default_factory=AutoTrainConfig)
     accept: AcceptanceConfig = field(default_factory=AcceptanceConfig)
 
@@ -195,6 +197,11 @@ def run_auto(entry, out_dir: str | Path | None = None, cfg: AutoConfig | None = 
                                              "cost_min": int(r.actions.costs.min()), "cost_max": int(r.actions.costs.max()),
                                              "cosets": r.info.get("cosets")} for r in ladder.rungs]}
     save_summary()
+    if cfg.stop_after == "build":
+        summary["verdict"] = "BUILT"
+        log("stopping after the build (stop_after='build'): the macros, phases and exact tables are in place")
+        save_summary()
+        return summary
 
     training: dict = {}
     for i in range(len(ladder.rungs)):

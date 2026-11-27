@@ -1,0 +1,13 @@
+{
+  "name": "pg-export",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Exports cubing.js PuzzleGeometry puzzles as puzzle-geometry/1 JSON for core/geometry.py",
+  "type": "module",
+  "scripts": {
+    "export": "node export.mjs"
+  },
+  "dependencies": {
+    "cubing": "0.66.1"
+  }
+}

@@ -16,11 +16,15 @@ data/whole/
 data/partial/
 data/tokens/
 data/universal/
+data/corpus/
 archive/checkpoints/
 archive/data/
 *.pt
 *.npz
 *.log
+
+# Node tools
+node_modules/
 
 # Editors and OS
 .vscode/
