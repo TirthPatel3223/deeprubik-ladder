@@ -11,6 +11,9 @@ solutions by 1%.
 
 ``--init`` starts from a distilled or pretrained network (a probe's .pt or another run's checkpoint). Its weights
 become both the online and the first target network.
+
+The target rule (``--v-target``, ``--top``, ``--explore``, ``--all-below``), the ranking loss (``--rank-weight``) and
+the learning-rate decay over the whole run (``--lr-decay cosine``) are the options of core/token_q.py.
 """
 from __future__ import annotations
 
@@ -32,7 +35,7 @@ from core.ladder import Ladder  # noqa: E402
 from core.perm_model import build_point_model  # noqa: E402
 from core.structure import analyse  # noqa: E402
 from core.token_net import TokenNet, TokenNetConfig  # noqa: E402
-from core.token_q import TokenQ, TokenQConfig, TokenSolver  # noqa: E402
+from core.token_q import TokenQ, TokenQConfig, TokenSolver, cosine_factor  # noqa: E402
 from core.tokens import TorchPair, build_token_spec, frames_for  # noqa: E402
 from core.whole import PhaseSampler, TorchBaseline, WholeConfig, WholePuzzle  # noqa: E402
 from puzzles.registry import get_puzzle  # noqa: E402
@@ -62,6 +65,15 @@ def main() -> None:
     ap.add_argument("--states", type=int, default=TokenQConfig.states_per_update)
     ap.add_argument("--itrs", type=int, default=TokenQConfig.itrs_per_update)
     ap.add_argument("--lr", type=float, default=TokenQConfig.lr)
+    ap.add_argument("--lr-decay", choices=("none", "cosine"), default="none",
+                    help="cosine: decay the learning rate over --minutes of training to --lr-min x --lr")
+    ap.add_argument("--lr-min", type=float, default=0.05)
+    ap.add_argument("--rank-weight", type=float, default=TokenQConfig.rank_weight)
+    ap.add_argument("--rank-tau", type=float, default=TokenQConfig.rank_tau)
+    ap.add_argument("--v-target", choices=("min_top", "greedy"), default=TokenQConfig.v_target)
+    ap.add_argument("--top", type=int, default=TokenQConfig.top)
+    ap.add_argument("--explore", type=int, default=TokenQConfig.explore)
+    ap.add_argument("--all-below", type=int, default=TokenQConfig.all_below)
     ap.add_argument("--loss-thresh", type=float, default=TokenQConfig.loss_thresh)
     ap.add_argument("--out", default=None)
     ap.add_argument("--fresh", action="store_true")
@@ -104,7 +116,9 @@ def main() -> None:
     else:
         net_cfg = TokenNetConfig(d=args.d, layers=args.layers, heads=args.heads, d_effect=args.d_effect, hidden=args.hidden)
     net = TokenNet(net_cfg).to(dev)
-    qcfg = TokenQConfig(states_per_update=args.states, itrs_per_update=args.itrs, lr=args.lr, loss_thresh=args.loss_thresh)
+    qcfg = TokenQConfig(states_per_update=args.states, itrs_per_update=args.itrs, lr=args.lr, loss_thresh=args.loss_thresh,
+                        rank_weight=args.rank_weight, rank_tau=args.rank_tau, v_target=args.v_target, top=args.top,
+                        explore=args.explore, all_below=args.all_below)
     trainer = TokenQ(tp, net, baseline, sampler, qcfg, log=log)
     record = None
     if out.exists() and not args.fresh:
@@ -137,8 +151,13 @@ def main() -> None:
         record_path.parent.mkdir(parents=True, exist_ok=True)
         record_path.write_text(json.dumps(record, indent=1))
 
+    round_start = [time.time()]
+    if args.lr_decay == "cosine":                  # over the whole run, carried across rounds and resumes
+        trainer.lr_at = lambda: args.lr * cosine_factor(
+            (record["train_seconds"] + time.time() - round_start[0]) / (60 * args.minutes), args.lr_min)
+
     while record["train_seconds"] < 60 * args.minutes:
-        t0 = time.time()
+        t0 = round_start[0] = time.time()
         span = min(60 * args.round_minutes, 60 * args.minutes - record["train_seconds"])
         trainer.train(max_updates=10**9, time_limit=span, checkpoint=out, log_every=5)
         record["train_seconds"] += time.time() - t0

@@ -171,7 +171,8 @@ and the phased search, and nothing else.
 2. **Then Q-learning.**
    - Targets are y(s,a) = c(a) + H(child) + r_target(child). This is V of one child, not a minimum over its Q
      outputs, which would bring back the Maltese drift.
-   - V's target is y at the online network's greedy action (a double estimator).
+   - V's target is the least y among the online network's top 4 children (`v_target = "min_top"`). The pure
+     double estimator, y at the online greedy action alone, ran high on the toy (section 6).
    - The trained actions are the online top 4 plus 4 random allowed actions, so the head is accurate where the
      search looks.
 3. **Bounds**: 0, and in a table rung's phase that rung's exact distance as a lower bound. The walk cost is not
@@ -314,6 +315,64 @@ and the phased search, and nothing else.
     reorientations of the goal into goals.
   - PuzzleGeometry turns each axis by the solid's own symmetry. Its Pyramorphix is therefore the half-turn-only
     version, 24 states, which is filtered out as too small.
+- **Larger student, halfway** `[measured: probe_qhead.py ... --minutes 180 --d 256 --layers 6 --d-effect 48
+  --hidden 192 --tag student_256x6_180min; its log at 92 min]`. It has 4.88 M parameters, 2.6x Gate A's student.
+  Training losses at equal steps:
+
+  | Step | r, Gate A / larger | centred Q, Gate A / larger |
+  |---|---|---|
+  | 6,000 | 0.116 / 0.122 | 0.0313 / 0.0312 |
+  | 12,000 | 0.098 / 0.100 | 0.0312 / 0.0310 |
+  | 18,000 | 0.083 / 0.091 | 0.0299 / 0.0297 |
+
+  - The centred loss measures how the network ranks a state's actions against each other, which is what the
+    search uses. It has hardly moved since step 4,000 in either run, and the larger network is no better at it.
+  - r, V's error, still falls in both runs. The larger network is not ahead there either, and it is 1.7x
+    slower per step.
+  - So size alone probably does not close the ranking gap. Its search results will settle it.
+  - **How close the teacher's best actions are** `[measured: the teacher on 400 sampled states per phase, CPU]`.
+    Gaps are Q_T of the k-th best action minus Q_T of the best, in steps:
+
+    | Phase | Action cost | 2nd best | 8th best | 2nd within 0.5 | Spread over all actions |
+    |---|---|---|---|---|---|
+    | frame (7) | 1 | 0.24 | - | 77% | 0.50 |
+    | large (163) | 4-6 | 0.50 | 2.02 | 50% | 2.18 |
+    | small (192) | 10 | 0.88 | 5.50 | 34% | 2.69 |
+
+    The gap columns are medians; the spread is the mean over states of the per-state standard deviation.
+  - Against those spreads, Gate A's student explains little.
+    - Calling every action equal would give a centred RMS equal to the spread.
+    - In the large phase the student's is 1.80 against 2.18, about a third of the variance.
+    - In the frame phase it is 0.52 against 0.50, no better than calling every action equal.
+    - The two measurements come from different states: the diagnostics' held-out search states and these
+      sampled ones.
+  - The gaps scale with the actions' cost, so the ranking loss's temperature is a fraction of the phase's mean
+    action cost (`rank_tau`, default 0.15: 0.86 steps in the large phase).
+  - **Why the ranking error stays flat**
+    `[measured: gradient norm on the shared layers, all but the heads, per loss term; Gate A's student, 48 sampled
+    states per phase, CPU]`:
+
+    | Phase | r | centred Q | abs Q (x0.5) | rank loss (weight 1) |
+    |---|---|---|---|---|
+    | large | 0.57 | 0.026 | 0.28 | 3.08 |
+    | small | 0.81 | 0.014 | 0.48 | 0.91 |
+
+    - The centred loss is the only term that trains the differences between siblings, and it sends 20-60x less
+      gradient into the shared layers than V's error. Those layers therefore learn what V needs, and the
+      effect head ranks with features not trained for ranking.
+    - The KL of Gate A's student is about 2 nats: its top choices barely overlap the teacher's.
+    - Weight 0.2 gives the ranking loss about V's share in the large phase. That is the setting for the next
+      probe.
+  - Two changes to try next, on the same 1-hour probe as Gate A; both are off by default:
+    - **A listwise ranking loss** (`--rank-weight`, `core.token_q.rank_loss`). The centred loss weighs all 163
+      actions alike, though a search needs only the best few in order. The ranking loss is a KL divergence
+      between the teacher's and the student's softmax over -Q / tau, so the actions near the best carry the
+      weight.
+    - **A cosine learning-rate decay** (`--lr-decay cosine`). Training ran at a constant 3e-4, and a flat loss at
+      a constant rate is usually that rate's noise floor.
+  - `--diag-every` prints the Q head's regret and recall@8 on held-out states during training.
+  - `scripts/train_tokens.py` takes the same options for Gate B, plus the target rule (`--v-target`, `--top`,
+    `--explore`, `--all-below`).
 
 ## Sources
 

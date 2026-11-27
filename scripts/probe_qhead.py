@@ -24,6 +24,12 @@ on scrambles of their own (seed 11).
 - B, the student's V on every child, on fewer states, since it values every child;
 - C, the student's Q head with kappa = 1, 2, 4.
 
+**Loss**: Huber on r, on the centred Q (siblings against each other) and, at half weight, on the absolute Q.
+Optional:
+- ``--rank-weight`` adds the listwise ranking loss ``core.token_q.rank_loss``, which weighs the actions near each
+  state's best. The centred loss weighs all of them alike, though a search only needs the best few in order.
+- ``--lr-decay cosine`` decays the learning rate over the training time to ``--lr-min`` times ``--lr``.
+
 Everything is written to data/universal/probe/<puzzle>/<tag>.json, and the student to <tag>.pt. ``--load <tag>.pt``
 evaluates a saved student again without training it.
 """
@@ -49,6 +55,7 @@ from core.perm_model import build_point_model  # noqa: E402
 from core.search_schedule import SearchTimeout  # noqa: E402
 from core.structure import analyse  # noqa: E402
 from core.token_net import TokenNet, TokenNetConfig, TokenValue  # noqa: E402
+from core.token_q import cosine_factor, rank_loss  # noqa: E402
 from core.tokens import TorchPair, build_token_spec, frames_for  # noqa: E402
 from core.whole import PhaseSampler, TorchBaseline, WholeConfig, WholePuzzle, WholeValue, phased_beam_search  # noqa: E402
 from puzzles.registry import get_puzzle  # noqa: E402
@@ -125,18 +132,21 @@ def search_states(tp, teacher, puzzle, seed: int, n_scrambles: int, keep: float,
 
 
 @torch.no_grad()
-def diagnostics(tp: TorchPair, tv: TokenValue, pools: dict, n_max: int, top: int = 8) -> dict:
+def diagnostics(tp: TorchPair, tv: TokenValue, pools: dict, n_max: int, top: int = 8, children: bool = True) -> dict:
+    """The metrics of the module docstring per phase; ``children=False`` skips the costly V on every child."""
     out = {}
     for k, (states, _v, qt_all) in pools.items():
         n = min(states.shape[0], n_max)
         s, qt = states[:n], qt_all[:n]
         tv.net.eval()
-        qs = torch.cat([tv.q_values(s[i:i + 512], k)[0] for i in range(0, n, 512)])
-        kids = tp.step_all_phase(s, k)
-        qv = tp.costs[k][None, :] + tv.value(kids.reshape(-1, kids.shape[-1])).reshape(n, -1)
+        heads = [("q_head", torch.cat([tv.q_values(s[i:i + 512], k)[0] for i in range(0, n, 512)]))]
+        if children:
+            kids = tp.step_all_phase(s, k)
+            heads.append(("v_children", tp.costs[k][None, :]
+                          + tv.value(kids.reshape(-1, kids.shape[-1])).reshape(n, -1)))
         best_t = qt.argmin(1)
         row = {"states": n, "actions": int(qt.shape[1])}
-        for name, q in (("q_head", qs), ("v_children", qv)):
+        for name, q in heads:
             centred = (q - q.mean(1, keepdim=True)) - (qt - qt.mean(1, keepdim=True))
             pick = q.argmin(1)
             regret = qt.gather(1, pick[:, None]).squeeze(1) - qt.min(1).values
@@ -196,6 +206,11 @@ def main() -> None:
     ap.add_argument("--d-effect", type=int, default=32)
     ap.add_argument("--hidden", type=int, default=128)
     ap.add_argument("--lr", type=float, default=3e-4)
+    ap.add_argument("--lr-decay", choices=("none", "cosine"), default="none")
+    ap.add_argument("--lr-min", type=float, default=0.05, help="the decayed rate at the end, as a fraction of --lr")
+    ap.add_argument("--rank-weight", type=float, default=0.0, help="weight of the listwise ranking loss; 0 = off")
+    ap.add_argument("--rank-tau", type=float, default=0.15,
+                    help="its temperature, in units of the mean action cost of the phase")
     ap.add_argument("--batch", type=int, default=512)
     ap.add_argument("--batch-children", type=int, default=1 << 17, help="cap on batch x actions per step")
     ap.add_argument("--pool", type=int, default=200_000, help="sampled training states per round")
@@ -204,6 +219,8 @@ def main() -> None:
     ap.add_argument("--search-keep", type=float, default=0.02)
     ap.add_argument("--search-cap", type=int, default=200_000)
     ap.add_argument("--eval-states", type=int, default=2000)
+    ap.add_argument("--diag-every", type=float, default=0.0,
+                    help="minutes between Q-head diagnostics on 500 held-out states per phase during training; 0 = off")
     ap.add_argument("--width", type=int, default=4096)
     ap.add_argument("--time", type=float, default=60.0, help="seconds per test state")
     ap.add_argument("--kappas", default="1,2,4")
@@ -282,7 +299,7 @@ def main() -> None:
 
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=0.01)
     t_start = time.time()
-    step, pool, pool_t = (int(saved.get("steps", 0)) if saved else 0), None, -1e9
+    step, pool, pool_t, diag_t = (int(saved.get("steps", 0)) if saved else 0), None, -1e9, time.time()
     sums: dict[str, float] = {}
     while not saved and time.time() - t_start < 60 * args.minutes:
         if time.time() - pool_t > 60 * args.round_minutes:
@@ -291,6 +308,12 @@ def main() -> None:
             counts = {k: int(v[0].shape[0]) for k, v in pool.items()}
             pool_t = time.time()
             log(f"  pool: {counts} labelled in {pool_t - t0:.0f}s")
+        if args.diag_every > 0 and time.time() - diag_t > 60 * args.diag_every:
+            d = diagnostics(tp, tv, eval_pool, 500, children=False)
+            log("  diag at step " + str(step) + ": " + "; ".join(
+                f"{wp.phases[k].name} regret {m['regret']:.2f} recall@8 {m['recall@8']:.2f} centred {m['centred_rms']:.2f}"
+                for k, m in ((k, row["q_head"]) for k, row in d.items())))
+            diag_t = time.time()
         phases = sorted(pool)
         w = np.array([pool[k][0].shape[0] for k in phases], dtype=float)
         k = phases[int(np.random.choice(len(phases), p=w / w.sum()))]
@@ -307,7 +330,14 @@ def main() -> None:
         l_c = F.smooth_l1_loss((q - q.mean(1, keepdim=True)) / sc, (qt - qt.mean(1, keepdim=True)) / sc)
         l_a = F.smooth_l1_loss(q / sc, qt / sc)
         loss = l_r + l_c + 0.5 * l_a
+        terms = [("r", l_r), ("centred", l_c), ("abs", l_a)]
+        if args.rank_weight > 0:
+            l_k = rank_loss(q, qt, args.rank_tau * float(tp.costs[k].float().mean()))
+            loss = loss + args.rank_weight * l_k
+            terms.append(("rank", l_k))
         lr = args.lr * min(1.0, (step + 1) / 300)
+        if args.lr_decay == "cosine":
+            lr *= cosine_factor((time.time() - t_start) / (60 * args.minutes), args.lr_min)
         for g in opt.param_groups:
             g["lr"] = lr
         opt.zero_grad(set_to_none=True)
@@ -315,11 +345,11 @@ def main() -> None:
         torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
         opt.step()
         step += 1
-        for name, val in (("r", l_r), ("centred", l_c), ("abs", l_a)):
+        for name, val in terms:
             sums[name] = sums.get(name, 0.0) + float(val.detach())
         if step % 500 == 0:
-            log(f"  step {step:6d}  {(time.time() - t_start) / 60:5.1f} min  loss r {sums['r'] / 500:.4f}  "
-                f"centred {sums['centred'] / 500:.4f}  abs {sums['abs'] / 500:.4f}")
+            log(f"  step {step:6d}  {(time.time() - t_start) / 60:5.1f} min  lr {lr:.2e}  "
+                + "  ".join(f"{'loss ' if name == 'r' else ''}{name} {v / 500:.4f}" for name, v in sums.items()))
             sums = {}
     if not saved:
         log(f"trained {step} steps in {(time.time() - t_start) / 60:.1f} min")

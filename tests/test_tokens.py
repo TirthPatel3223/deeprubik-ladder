@@ -232,3 +232,21 @@ def test_q_learning_targets_with_exact_values_are_exact(toy_whole, toy_states) -
             kids = tp.step_all_phase(par, k)
             full = (tp.costs[k][None, :] + exact(kids.reshape(-1, kids.shape[-1])).reshape(par.shape[0], -1)).min(1).values
             assert torch.allclose(y_v, full)                                         # the exact one-step backup
+
+
+def test_rank_loss_and_cosine_factor() -> None:
+    from core.token_q import cosine_factor, rank_loss
+
+    qt = torch.tensor([[3.0, 5.0, 9.0, 4.0], [1.0, 1.5, 7.0, 2.0]])
+    assert float(rank_loss(qt, qt, 1.0)) == pytest.approx(0.0, abs=1e-6)
+    assert float(rank_loss(qt + torch.tensor([[2.0], [-1.0]]), qt, 1.0)) == pytest.approx(0.0, abs=1e-6)   # row shifts
+    swapped = qt[:, [3, 1, 2, 0]]                                     # the best and the second best swapped
+    assert float(rank_loss(swapped, qt, 1.0)) > 0
+    q = qt.clone().requires_grad_(True)
+    rank_loss(q, swapped, 0.5).backward()        # a descent step lowers Q of the target's best (3), raises Q of 0
+    assert (q.grad[:, 3] > 0).all() and (q.grad[:, 0] < 0).all()
+    worst = torch.tensor([[3.0, 5.0, 20.0, 4.0]])    # an error of 11 on a hopeless action counts far less ...
+    assert float(rank_loss(worst, qt[:1], 1.0)) < 0.05 * float(rank_loss(qt[:1, [3, 1, 2, 0]], qt[:1], 1.0))  # ... than a swap
+    assert cosine_factor(0.0) == pytest.approx(1.0)
+    assert cosine_factor(0.5, 0.0) == pytest.approx(0.5)
+    assert cosine_factor(1.0, 0.05) == pytest.approx(0.05) == cosine_factor(3.0, 0.05)

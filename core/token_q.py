@@ -21,10 +21,17 @@ refreshed as in core/whole.py: when the loss falls below ``loss_thresh``, or aft
 
 Training the sampled actions gives one target pass per chosen child, independent of the phase's number of
 actions. DAVI needs one value pass per action.
+
+**Ranking and learning rate (both off by default).**
+- ``rank_weight`` adds ``rank_loss`` over each state's chosen actions. The regression losses weigh every action
+  alike, but a search only needs the best few in the right order.
+- ``TokenQ.lr_at`` sets the learning rate before every step, e.g. a cosine decay over a whole run
+  (``cosine_factor``).
 """
 from __future__ import annotations
 
 import copy
+import math
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -59,7 +66,27 @@ class TokenQConfig:
     loss_thresh: float = 0.05        # target refresh when the update's last loss is below this ...
     force_sync: int = 4              # ... or after this many updates without one
     grad_clip: float = 1.0
+    rank_weight: float = 0.0         # weight of rank_loss over each state's chosen actions; 0 = off
+    rank_tau: float = 0.15           # its temperature, in units of the mean action cost of the phase
     seed: int = 0
+
+
+def rank_loss(q: torch.Tensor, q_target: torch.Tensor, tau: float) -> torch.Tensor:
+    """Listwise ranking loss over each row's actions (ListNet, as a KL divergence).
+
+    It compares the teacher's softmax over -Q / tau with the student's, for (n, m) action values per row. The
+    actions within a few tau of the best carry almost all the weight, so errors on actions a search would not take
+    hardly count. The loss is 0 when the two rank the same with the same gaps, and it ignores a constant shift of a
+    row.
+    """
+    target = torch.softmax(-q_target.float() / tau, dim=1)
+    return F.kl_div(torch.log_softmax(-q.float() / tau, dim=1), target, reduction="batchmean")
+
+
+def cosine_factor(frac: float, floor: float = 0.05) -> float:
+    """Learning-rate factor: 1 at ``frac`` 0, falling along a half cosine to ``floor`` at ``frac`` 1 and after."""
+    frac = min(max(frac, 0.0), 1.0)
+    return floor + (1.0 - floor) * 0.5 * (1.0 + math.cos(math.pi * frac))
 
 
 class TokenQ:
@@ -82,6 +109,7 @@ class TokenQ:
         self.since_sync = 0
         self.target_updates = 0
         self.history: list[dict] = []
+        self.lr_at: Callable[[], float] | None = None    # learning rate before each step; None keeps cfg.lr
 
     def start_target_from_online(self) -> None:
         """Use the online network (e.g. a distilled or pretrained one) as the first target network."""
@@ -155,9 +183,17 @@ class TokenQ:
                 q, r = self.online.q_values(par[idx], k, grad=True)
                 h = self.online.potential(par[idx])
                 sc = tp.scale
-                l_q = F.smooth_l1_loss(q.gather(1, pos[idx]) / sc, y[idx] / sc)
+                q_c = q.gather(1, pos[idx])
+                l_q = F.smooth_l1_loss(q_c / sc, y[idx] / sc)
                 l_r = F.smooth_l1_loss(r / sc, (y_v[idx] - h) / sc)
                 loss = l_q + l_r
+                if cfg.rank_weight > 0:
+                    tau = cfg.rank_tau * float(tp.costs[k].float().mean())
+                    loss = loss + cfg.rank_weight * rank_loss(q_c, y[idx], tau)
+                if self.lr_at is not None:
+                    lr = self.lr_at()
+                    for g in self.opt.param_groups:
+                        g["lr"] = lr
                 self.opt.zero_grad(set_to_none=True)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(self.net.parameters(), cfg.grad_clip)
