@@ -11,9 +11,11 @@ states (``core.tokens.TorchPair``).
   goal. It is not a minimum over the child's own Q outputs: a minimum over hundreds of noisy outputs is biased
   low, and that bias sank the single Maltese network (docs/one_network.md).
 - r(s) learns the least y among the online network's ``top`` choices, minus H(s) (``v_target = "min_top"``).
-  This is a minimum over 4 values, not hundreds. The pure double estimator (``"greedy"``: y at the online network's
-  greedy action alone) is biased high while the online ranking is still poor: on the toy its greedy targets ran
-  to twice the puzzle's diameter.
+  This is a minimum over a few values, not hundreds. The pure double estimator (``"greedy"``: y at the online
+  network's greedy action alone) is the other choice.
+- Every rule is biased high while the online ranking is poor: its top choices miss the best action, so their
+  least target is too high. On the toy (scripts/toy_target_bias.py, 4 minutes each), greedy and the top-4 minimum
+  both ran about +2. The top-8 minimum ran +1.4. Gate B uses ``top=8, all_below=8``.
 - Q(s,a) learns y(s,a) for the chosen actions.
 
 **Target network.** It starts at zero, so V_target = H and the first targets are the shaped potential. It is

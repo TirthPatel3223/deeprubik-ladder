@@ -403,6 +403,25 @@ and the phased search, and nothing else.
   - Size and training time help, slowly: 3x the time and 2.6x the parameters bought 6 steps. Next is the
     1-hour probe with the ranking loss and learning-rate decay, at Gate A's size. It shows whether training for
     ranking buys more than size does.
+- **Q-learning target rules on the toy** `[measured: python scripts/toy_target_bias.py --minutes 4;
+  data/universal/toy_target_bias.json]`. Each rule trains a 64 x 3 network from scratch for 4 minutes, seed 0.
+  Bias is V minus the exact cost-to-go on fresh training states, whose mean is 12.8:
+
+  | Rule (r's target) | Bias | RMS | Mean search cost, 16 states (optimum 12.56) |
+  |---|---|---|---|
+  | greedy: y of the online best action | +1.96 | 3.08 | 14.81 |
+  | min_top: least y of the online top 4 (default) | +2.06 | 3.52 | 14.44 |
+  | min_top + all_below 8 (all 4 actions of the toy's first phase) | +1.70 | 3.08 | 14.44 |
+  | top8: least y of the online top 8 | +1.43 | 2.92 | 14.44 |
+
+  - Every rule solves all 16 states. None removes the bias.
+  - The bias shrinks as the minimum covers more actions. The likely cause is the online network's top choices
+    often missing the best action, so the minimum over them is too high. That is the ranking weakness again,
+    this time inside the targets. Better ranking should cut it.
+  - One seed: differences under about 0.5 may be noise. Greedy and min_top did not differ here. (Section 6's
+    earlier greedy targets of 18-19 came from a different run.)
+  - **Gate B uses `--top 8 --all-below 8`**: the least of the online top 8, and every action where a phase has at
+    most 8. On the Tangram that is the frame phase's 7, which then gets the exact one-step backup.
   - Two changes to try next, on the same 1-hour probe as Gate A; both are off by default:
     - **A listwise ranking loss** (`--rank-weight`, `core.token_q.rank_loss`). The centred loss weighs all 163
       actions alike, though a search needs only the best few in order. The ranking loss is a KL divergence
