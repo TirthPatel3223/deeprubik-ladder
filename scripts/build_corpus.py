@@ -65,10 +65,14 @@ def group_order(puzzle) -> int:
     return int(PermutationGroup([Permutation(g.tolist()) for g in m.gens]).order())
 
 
-def analyse_file(path: Path, max_order_points: int, ball: int) -> dict:
+def analyse_file(path: Path, max_order_points: int, ball: int, max_stickers: int) -> dict:
     geom = load_geometry(path)
     row = {"name": geom.name, "title": geom.title, "file": path.name,
            "description": geom.source.get("description", ""), **family(geom.source.get("description", ""))}
+    if geom.n_stickers > max_stickers:
+        row.update(ok=False, skipped=True, stickers=geom.n_stickers,
+                   reason=f"skipped: {geom.n_stickers} stickers, more than --max-stickers {max_stickers}")
+        return row
     t0 = time.time()
     try:
         compiled = compile_geometry(geom)
@@ -99,6 +103,9 @@ def main() -> None:
     ap.add_argument("--out", default="data/corpus/manifest.json")
     ap.add_argument("--orders", type=int, default=400, help="compute group orders for puzzles with at most this many positions")
     ap.add_argument("--ball", type=int, default=3, help="Cayley-ball depth of the invariant")
+    ap.add_argument("--max-stickers", type=int, default=400,
+                    help="skip larger puzzles (the token network is built for up to about 300 tokens; compiling a "
+                         "40x40x40 needs gigabytes)")
     ap.add_argument("--check", action="store_true", help="compare orders with the published counts and fail on a mismatch")
     args = ap.parse_args()
 
@@ -106,13 +113,14 @@ def main() -> None:
     files = sorted(p for p in Path(args.src).glob("*.json") if p.name != "index.json")
     for path in files:
         t0 = time.time()
-        row = analyse_file(path, args.orders, args.ball)
+        row = analyse_file(path, args.orders, args.ball, args.max_stickers)
         rows.append(row)
         if row["ok"]:
             print(f"{row['name']:40s} {row['family']:20s} {row['positions']:5d} positions {row['moves']:3d} moves "
                   f"{row['orbits']:3d} orbits  log10|G| {row.get('log10_order', '-')}  ({time.time() - t0:.1f}s)", flush=True)
         else:
-            print(f"{row['name']:40s} FAILED: {row['reason'][:100]}", flush=True)
+            kind = "SKIPPED" if row.get("skipped") else "FAILED"
+            print(f"{row['name']:40s} {kind}: {row['reason'][:100]}", flush=True)
 
     seen: dict[tuple, str] = {}
     for row in rows:
@@ -132,12 +140,15 @@ def main() -> None:
     ok = [r for r in rows if r["ok"]]
     unique = [r for r in ok if "duplicate_of" not in r]
     families = sorted({r["family"] for r in unique})
-    summary = {"files": len(rows), "compiled": len(ok), "unique": len(unique), "families": families,
+    summary = {"files": len(rows), "compiled": len(ok), "skipped": sum(1 for r in rows if r.get("skipped")),
+               "failed": sum(1 for r in rows if not r["ok"] and not r.get("skipped")),
+               "unique": len(unique), "families": families,
                "per_family": {f: sum(1 for r in unique if r["family"] == f) for f in families},
                "order_mismatches": mismatches}
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps({"summary": summary, "puzzles": rows}, indent=1))
-    print(f"\n{len(ok)} of {len(rows)} compiled, {len(unique)} unique, {len(families)} families: {summary['per_family']}")
+    print(f"\n{len(ok)} of {len(rows)} compiled ({summary['skipped']} skipped as too large, {summary['failed']} failed), "
+          f"{len(unique)} unique, {len(families)} families: {summary['per_family']}")
     for name, got, want in mismatches:
         print(f"ORDER MISMATCH {name}: {got} != published {want}")
     if args.check and mismatches:
