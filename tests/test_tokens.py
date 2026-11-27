@@ -224,3 +224,11 @@ def test_q_learning_targets_with_exact_values_are_exact(toy_whole, toy_states) -
     trainer.cfg.v_target = "min_top"
     for k, (par, pos, y, y_v) in trainer.targets(toy_states, child_value=exact).items():
         assert torch.equal(y_v, y[:, :3].min(1).values)                                # the best of the top 3
+
+    trainer.cfg.all_below = 8                       # the toy's first phase has 4 actions: every one is chosen
+    for k, (par, pos, y, y_v) in trainer.targets(toy_states, child_value=exact).items():
+        if tp.ids[k].shape[0] <= 8:
+            assert pos.shape[1] == tp.ids[k].shape[0]
+            kids = tp.step_all_phase(par, k)
+            full = (tp.costs[k][None, :] + exact(kids.reshape(-1, kids.shape[-1])).reshape(par.shape[0], -1)).min(1).values
+            assert torch.allclose(y_v, full)                                         # the exact one-step backup

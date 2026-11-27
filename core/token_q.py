@@ -50,6 +50,8 @@ class TokenQConfig:
     explore: int = 4                 # ... and chosen at random among the phase's actions
     v_target: str = "min_top"        # r's target: the least target among the ``top`` chosen ("min_top"), or the
                                      # target of the online network's greedy action alone ("greedy")
+    all_below: int = 0               # a phase with at most this many actions has every action chosen, so r's target is
+                                     # the full one-step backup (DAVI's) there; 0 = never
     itrs_per_update: int = 64
     batch: int = 512
     batch_children: int = 1 << 17    # cap on batch x phase actions per training step
@@ -109,15 +111,19 @@ class TokenQ:
             if rows.numel() == 0:
                 continue
             n_act = tp.ids[k].shape[0]
-            top = min(cfg.top, n_act)
+            every = n_act <= cfg.all_below
+            top = n_act if every else min(cfg.top, n_act)
             parts = []
             for s in range(0, rows.numel(), chunk):
                 par = states[rows[s:s + chunk]]
                 n = par.shape[0]
                 q, _ = self.online.q_values(par, k)
                 best = torch.topk(q, top, dim=1, largest=False).indices                   # (n, top); column 0 is greedy
-                rand = torch.randint(0, n_act, (n, cfg.explore), device=tp.device)
-                pos = torch.cat([best, rand], 1)                                           # (n, m)
+                if every:
+                    pos = best                                                             # every action, best first
+                else:
+                    rand = torch.randint(0, n_act, (n, cfg.explore), device=tp.device)
+                    pos = torch.cat([best, rand], 1)                                       # (n, m)
                 m = pos.shape[1]
                 acts = tp.ids[k][pos]                                                       # global action ids
                 kids = tp.tq.step(par.repeat_interleave(m, 0), acts.reshape(-1))
