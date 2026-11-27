@@ -27,11 +27,13 @@ from core.puzzle_io import load_geometry_puzzle  # noqa: E402
 from puzzles.registry import file_entry  # noqa: E402
 
 
-def select(manifest: dict, per_family: int, max_positions: int, names: list[str] | None) -> list[dict]:
+def select(manifest: dict, per_family: int, max_positions: int, names: list[str] | None,
+           min_log10: float = 4.0) -> list[dict]:
     rows = [r for r in manifest["puzzles"] if r.get("ok") and "duplicate_of" not in r]
     if names:
         return [r for r in rows if r["name"] in names]
-    rows = [r for r in rows if r["positions"] <= max_positions]
+    rows = [r for r in rows if r["positions"] <= max_positions
+            and (r.get("log10_order") is None or r["log10_order"] >= min_log10)]   # no trivially small groups
     rows.sort(key=lambda r: (r["positions"], r["moves"], r["name"]))
     taken: dict[str, int] = defaultdict(int)
     out = []
@@ -50,12 +52,14 @@ def main() -> None:
     ap.add_argument("--per-family", type=int, default=3)
     ap.add_argument("--max-positions", type=int, default=150)
     ap.add_argument("--names", default="", help="comma-separated puzzle names instead of the selection rule")
+    ap.add_argument("--min-log10", type=float, default=4.0, help="skip puzzles with fewer than 10^this states (when known)")
     ap.add_argument("--radius", type=int, default=7)
     ap.add_argument("--propose-radius", type=int, default=6)
     args = ap.parse_args()
 
     manifest = json.loads(Path(args.manifest).read_text())
-    chosen = select(manifest, args.per_family, args.max_positions, [x for x in args.names.split(",") if x] or None)
+    chosen = select(manifest, args.per_family, args.max_positions, [x for x in args.names.split(",") if x] or None,
+                    args.min_log10)
     status_path = Path(args.ladders) / "status.json"
     status = json.loads(status_path.read_text()) if status_path.exists() else {}
     print(f"{len(chosen)} puzzles: " + ", ".join(f"{r['name']} ({r['family']}, {r['positions']})" for r in chosen), flush=True)
