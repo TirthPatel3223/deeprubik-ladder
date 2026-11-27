@@ -140,10 +140,12 @@ def diagnostics(tp: TorchPair, tv: TokenValue, pools: dict, n_max: int, top: int
         s, qt = states[:n], qt_all[:n]
         tv.net.eval()
         heads = [("q_head", torch.cat([tv.q_values(s[i:i + 512], k)[0] for i in range(0, n, 512)]))]
-        if children:
-            kids = tp.step_all_phase(s, k)
-            heads.append(("v_children", tp.costs[k][None, :]
-                          + tv.value(kids.reshape(-1, kids.shape[-1])).reshape(n, -1)))
+        if children:                                    # in chunks of parents: 2,000 x 192 children at once ran out
+            qv = []                                     # of GPU memory beside the training pools
+            for i in range(0, n, 256):
+                kids = tp.step_all_phase(s[i:i + 256], k)
+                qv.append(tp.costs[k][None, :] + tv.value(kids.reshape(-1, kids.shape[-1])).reshape(kids.shape[0], -1))
+            heads.append(("v_children", torch.cat(qv)))
         best_t = qt.argmin(1)
         row = {"states": n, "actions": int(qt.shape[1])}
         for name, q in heads:
@@ -353,6 +355,9 @@ def main() -> None:
             sums = {}
     if not saved:
         log(f"trained {step} steps in {(time.time() - t_start) / 60:.1f} min")
+    pool = search_pool = None                           # free the training labels before the evaluation
+    if dev == "cuda":
+        torch.cuda.empty_cache()
 
     tag = args.tag or f"{args.d}x{args.layers}_{int(args.minutes)}min"
     out_dir = Path("data") / "universal" / "probe" / entry.name

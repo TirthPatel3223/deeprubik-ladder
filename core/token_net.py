@@ -109,6 +109,7 @@ class TokenNet(nn.Module):
         b = vis.shape[0]
         x = self.inp(torch.cat([tp.tok.expand(b, -1, -1), dyn], -1))
         bias = self.rel_bias(tp.rel).permute(2, 0, 1)[None] + self.match_bias[None, :, None, None] * match[:, None]
+        bias = bias.to(x.dtype)       # once, not in every block: (B, heads, D, D) is the largest tensor here
         for blk in self.blocks:
             x = blk(x, bias)
         h = self.norm(x)
@@ -143,7 +144,7 @@ class TokenValue:
         return self.baseline(u, self.tp.phase(unsolved=u))
 
     @torch.no_grad()
-    def value(self, states: torch.Tensor, chunk: int = 4096) -> torch.Tensor:
+    def value(self, states: torch.Tensor, chunk: int = 2048) -> torch.Tensor:
         """V = H + r of paired states, at least 0 and exactly 0 at the goal."""
         was = self.net.training
         self.net.eval()
@@ -175,13 +176,16 @@ class TokenValue:
         return torch.where(goal, cost.expand_as(q), q), r
 
     @torch.no_grad()
-    def child_score(self, parents: torch.Tensor, k: int, kids: torch.Tensor) -> torch.Tensor:
+    def child_score(self, parents: torch.Tensor, k: int, kids: torch.Tensor, chunk: int = 1024) -> torch.Tensor:
         """For ``core.whole.phased_beam_search``: the estimated cost-to-go of every child, Q(s,a) - c(a), from one
-        forward pass of the parents. ``kids`` is (n * A_k, S + D), as the search makes them."""
+        forward pass of the parents. ``kids`` is (n * A_k, S + D), as the search makes them. Parents go through
+        in chunks: a 4,096-state beam at once ran a 12 GB card out of memory with a 4.9 M-parameter network."""
         was = self.net.training
         self.net.eval()
         n = parents.shape[0]
+        if n == 0:
+            return torch.empty(0, device=parents.device)
         kids3 = kids.reshape(n, -1, kids.shape[-1])
-        q, _ = self.q_values(parents, k, kids3)
+        q = torch.cat([self.q_values(parents[i:i + chunk], k, kids3[i:i + chunk])[0] for i in range(0, n, chunk)])
         self.net.train(was)
         return (q - self.tp.costs[k][None, :]).reshape(-1)

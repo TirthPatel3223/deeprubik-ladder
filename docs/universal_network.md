@@ -363,6 +363,46 @@ and the phased search, and nothing else.
     - The KL of Gate A's student is about 2 nats: its top choices barely overlap the teacher's.
     - Weight 0.2 gives the ranking loss about V's share in the large phase. That is the setting for the next
       probe.
+- **Larger student, finished** `[measured: 34,973 steps in 180 min; evaluated with --load,
+  student_256x6_180min.eval.log]`.
+  - Around step 21,000 (minute 105) r fell sharply, 0.087 to 0.053, and the centred loss then fell too. At the
+    end r is 0.031 against Gate A's 0.069, and centred 0.023 against 0.030.
+  - The first evaluation ran out of GPU memory in two places, so the evaluation was re-run alone. Both fixes are
+    in:
+    - the diagnostics valued 2,000 x 192 children beside the training pools; the probe now frees the pools and
+      chunks the children;
+    - the Q-ranked search scored a 4,096-state beam in one pass; `TokenValue.child_score` now takes 1,024
+      parents at a time, and the attention bias is cast once instead of in every block.
+  - Diagnostics, on held-out search states (seed 7; a slightly different 2% sample than Gate A's):
+
+    | Phase | Measure | Gate A, 1.86 M, 60 min | Larger, 4.88 M, 180 min |
+    |---|---|---|---|
+    | frame (7) | Q head regret / centred RMS | 0.71 / 0.52 | 0.61 / 0.51 |
+    | frame (7) | V on children regret | 0.59 | 0.52 |
+    | large (163) | Q head regret / recall@8 / centred RMS | 2.71 / 0.32 / 1.80 | 2.29 / 0.44 / 1.60 |
+    | large (163) | V on children regret / recall@8 / centred RMS | 2.32 / 0.45 / 2.05 | 1.74 / 0.65 / 1.36 |
+
+  - Everything improved, but V on every child improved far more than the Q head: centred RMS 2.05 -> 1.36
+    against 1.80 -> 1.60. With the small student the two ranked about equally well. Now the Q head is the weaker
+    one: regret 2.29 against 1.74.
+  - This matches the gradient measurement above. A better trunk mainly gives a better V, and the effect head
+    follows only slowly.
+  - Searches on the 16 test states, beam 4,096, 60 s per state
+    `[data/universal/probe/tangram_extreme/student_256x6_180min.json]`:
+
+    | Search | Gate A student | Larger student | Time per state, larger |
+    |---|---|---|---|
+    | Teacher | 78.3 | 78.3 | 6.2 s |
+    | Q head, kappa 1 | 93.4 | **86.8** | 15.5 s (max 18.4) |
+    | Q head, kappa 2 | 90.6 | **84.4** | 44.2 s (max 49.2) |
+
+  - Every state is solved, and both searches are now shorter than the ladder (90.0).
+  - Against the teacher the gap halved, from 12.3 to 6.1 steps at kappa 2. That still fails Gate A's
+    3 steps.
+  - Kappa 2 comes close to the time limit. It re-values 8,192 children per step with a network 2.6x larger.
+  - Size and training time help, slowly: 3x the time and 2.6x the parameters bought 6 steps. Next is the
+    1-hour probe with the ranking loss and learning-rate decay, at Gate A's size. It shows whether training for
+    ranking buys more than size does.
   - Two changes to try next, on the same 1-hour probe as Gate A; both are off by default:
     - **A listwise ranking loss** (`--rank-weight`, `core.token_q.rank_loss`). The centred loss weighs all 163
       actions alike, though a search needs only the best few in order. The ranking loss is a KL divergence
