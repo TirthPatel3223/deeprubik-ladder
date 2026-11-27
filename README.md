@@ -95,6 +95,25 @@ The learned ladder solves random scrambles in about 91 steps (85 turns), 4.5 s e
 a worked solution is in `solutions/tangram_extreme_solution.md`. `--ladder table` instead builds an
 all-table ladder that needs no training (about 4 minutes; about 138 steps). Every `--puzzle` defaults to `maltese`, so the commands above it are unchanged.
 
+## One network for many puzzles (in progress)
+
+The aim is one network, trained on many puzzles, that solves them all and adapts quickly to new ones. The
+research, the design and the measured gates are in `docs/universal_network.md`.
+- A puzzle becomes tokens, one per position, colour or counter, with labels removed (`core/tokens.py`).
+- Moves and macros become their effect.
+- One transformer values every action of a phase in one pass (`core/token_net.py`).
+
+```bash
+python scripts/probe_qhead.py --puzzle toy --ladder table --teacher exact --minutes 3      # distil exact values (Gate 0)
+python scripts/train_tokens.py --puzzle tangram_extreme --minutes 180                      # Q-learning on one puzzle
+cd tools/pg_export && npm install && node export.mjs --named --grid --out ../../data/corpus/pg && cd ../..
+python scripts/build_corpus.py && python scripts/prepare_corpus.py                         # corpus and its ladders
+python scripts/train_multi.py --registered toy:table --corpus pg_2x2x2,pg_skewb --minutes 60   # many puzzles
+```
+
+The corpus comes from cubing.js PuzzleGeometry: the 72 named puzzles plus generated "solid + cuts" ones. Each is
+compiled and checked by `core/geometry.py`, with one reference piece held fixed so the goal is unique.
+
 ## How it works
 
 1. **Labelled model** (`core/perm_model.py`). The move tables become permutations of 216
