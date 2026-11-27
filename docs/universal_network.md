@@ -1,0 +1,274 @@
+# One network for many puzzles
+
+Branch `universal-network`. Today every puzzle gets its own networks: one per learned rung of its ladder
+(`docs/hierarchical_solver.md`, `docs/autonomy.md`), or one for the whole puzzle (`core/whole.py`,
+`docs/one_network.md`). This note is the research and the plan for one network that is trained on many puzzles,
+solves all of them, and adapts quickly to puzzles it never saw.
+
+**Legend.** `[measured]` = computed in this project; the command or file is named. `[src]` = from a source listed
+at the end.
+
+The user's proposal (2026-11-26): stickers as points on a sphere, so that every puzzle shares one coordinate
+system; each move or macro given as the start-to-end vectors of the stickers it moves, with its rotation axis;
+and the goal state as an input.
+
+The user's decisions (2026-11-26):
+- Success on an unseen puzzle is **fast adaptation first**: the pretrained network is fine-tuned on the new
+  puzzle's own scrambles, judged by the minutes to an acceptance PASS against the from-scratch autopilot.
+  Zero-shot is measured, not required.
+- The training corpus comes from a **cubing.js PuzzleGeometry exporter** in Cube_Modeling.
+- **Laptop first**; a rented GPU only if the measured scaling curve calls for it.
+
+Earlier decisions that still hold:
+- 100% solved and shorter than the ladder.
+- No rung information as a network input (masks applied by the trainer and the search are fine).
+- Mask first, then remove.
+- Fix learned parts on the ML side before reaching for tables.
+
+---
+
+## 1. What this project has already measured
+
+- One MLP for the whole Tangram Cube Extreme, with the rung mask and ladder shaping, passes acceptance 100/100
+  at 80.2 steps, against 90.0 for the ladder. Shaping is a head start only: plain DAVI reached 79.6 steps by
+  minute 91. `[measured: docs/one_network.md]`
+- The same on the Maltese failed on **precision per rung**. One network covering five rungs was 4-7x less
+  precise than the per-rung networks, and a minimum over 72-696 noisy children drifted low at every target
+  refresh. `[measured: docs/one_network.md]`
+- With no mask, the cost-to-go becomes the true primitive distance. The archived monolithic network
+  (random-walk-length targets) flattened near 18 quarter turns. `[measured: archive/results/train_bellman.log]`
+- 96% of a Maltese whole-network search is spent valuing children (36-53 M per solve). DAVI targets take 70 of
+  the 75 s of an update. `[measured: docs/one_network.md]`
+- A transformer is 50-100x slower per state than the MLP:
+
+  | Tokens | 54 (3x3x3) | 120 (Tangram) | 216 (Maltese points) |
+  |---|---|---|---|
+  | states/s | 37.8k | 15.8k | 7.6k |
+
+  This was a 4.7 M-parameter transformer (d 256, 6 layers, 8 heads, bf16, scaled dot-product attention with a
+  float bias) on the laptop's RTX 5070 Ti. A per-state bias costs almost nothing. The MLP values about 0.8 M
+  states/s. `[measured 2026-11-26]`
+- Macros are not local. Maltese rung actions move 36 (ring) to 121 (gear rotation) of the 216 points on
+  average, and primitives move 144. On the Tangram, small-piece macros move 14 of the 120 positions and
+  large-piece macros 45. `[measured 2026-11-26]`
+- From-scratch `scripts/auto.py` runs, all PASS: Tangram Extreme 68.0 min, David's Gear 73.6, Maltese 232.1,
+  original Tangram 0.2. `[measured: data/auto/*/run.json]`
+
+## 2. What the literature says
+
+- **One network across different twisty puzzles: no published work found.**
+- The closest is DeepCubeAF (Khandelwal, Sheth and Agostinelli, RLC 2025). One heuristic is trained across
+  random 15-puzzle action-set variants. Given the action set as input it reaches R^2 0.98 on unseen variants,
+  against 0.46 without it. Its search was still weaker than a specialist's (24-puzzle optimal 22% vs 97%). `[src]`
+- **Transfer is strong within a family and weak across families.** Zero-shot on Ludii board-size variants
+  reaches 100% (Konane 8->12), while transfer across games is mostly about 0%. Fine-tuning gives large gains.
+  `[src: Soemers]`
+- XLand: 30 minutes of fine-tuning took held-out tasks from 39% to 77% of optimal. `[src]`
+- Multi-Game DT: training on 41 games, fine-tuned on held-out games. `[src]`
+- GSP (ICML 2026): a relational GNN Q-network trained on Blocksworld with fewer than 30 blocks solves 488
+  blocks, but only within one domain. `[src]`
+- **How many tasks.** CoinRun overfits below about 4,000 levels, and Procgen needs about 10,000 to close the
+  gap. In synthetic MDPs, the unseen-task gain is 18% / 38% / 84% at 100 / 1K / 10K tasks. `[src]`
+- **Training at scale.**
+  - Q* search (one pass values every child) took 3.7x longer with 1,884 macros, against 37x longer for A*.
+    `[src]`
+  - Takano's scaling law has exponents 0.178 (parameters) and 0.134 (data). `[src]`
+  - CayleyPy (random-walk length regression, 4 M-parameter MLP, one model per cube size) gets the 3x3x3 97.3%
+    optimal with a 2^24 beam, and the 4x4x4 in 46.51 moves against Santa 2023's 53.49. `[src]`
+  - CayleyPy RL: a random-walk warm-up followed by bootstrapped DQN succeeds 80% of the time, against 20% for
+    DQN alone. `[src]`
+  - Limited-horizon Bellman backups reduce bias. `[src: Hadar, Agostinelli, Shperberg]`
+- **Losses.**
+  - Per-task normalisation is what makes multi-task value learning work. `[src: PopArt]`
+  - HL-Gauss keeps improving with network size where MSE degrades, the gain coming from noisy bootstrapped
+    targets. `[src]`
+  - Ranking losses beat L2 for A* coverage. `[src]`
+- **Architecture.**
+  - Sets and graphs of any size: Perceiver IO, TokenGT. `[src]`
+  - Action sets of any size: DRRN, and actions embedded by their effect (Zeng 2023). `[src]`
+  - Equivariant networks lose about 2x less but cost about 10x the FLOPs; learned canonicalisation is a cheaper
+    alternative. `[src: Brehmer; Kaba]`
+  - Encoding a move by the permutation it causes, as an input: no prior work found.
+
+## 3. The design
+
+### 3.1 Tokens, colours and geometry (`core/tokens.py`)
+
+**One token per coordinate of the `GatherPuzzle`.**
+- From a 3D model these are the positions: 120 on the Tangram Extreme, 66 stickers and 54 holes.
+- The Maltese has 144 coordinates: 120 colours and 24 gear counters. Points would be worse: the 216 points
+  turn each counter into four markers, and attention costs 2.25x more.
+- A move is a coordinate map, child[j] = (s[src[j]] + add[j]) mod q[j], and its effect is where each content
+  goes and how its counter shifts: (dest, shift).
+
+**Colours enter only through equality with the goal**, so recolouring a puzzle changes nothing.
+- Per token: is it correct, is it empty, and how many positions share its goal colour.
+- Pairwise, as an attention bias: M_pq(s) = [colour_s(p) = goal(q)], within one orbit. Identical-looking
+  pieces then match several q, as they should.
+- Counters get a cyclic code of (value - goal).
+- Raw colour ids and orbit ids never enter.
+
+**Static relations**, as attention biases:
+- same orbit;
+- same piece, from the pair-orbit test of `core/structure.py` (`discover.linked_orbits` is the wrong
+  relation: it links the Tangram's orbits 0 and 6, which are different pieces);
+- position-graph distance (fewest generator applications taking p to q);
+- with geometry: Legendre polynomials of u_p.u_q (spherical harmonics already contracted pairwise), n_p.n_q
+  and |c_p - c_q|.
+
+The network is therefore invariant to rotating or mirroring the whole puzzle, to renumbering positions and
+actions, and to recolouring. Per-token spherical harmonics of u would not be invariant.
+
+**The sphere is kept as data.** `puzzles/davids_gear/tables.json` already has `centroid_3d` and `sphere_point`
+per position. Normals are needed too: 12 Tangram position pairs share a centroid.
+
+### 3.2 State and dynamics: `TorchPair`
+
+A state is one uint8 row, [quotient S | visible D].
+- The visible half is the canonical state: it is what is hashed, tested for the goal, and shown to the network.
+- The quotient half is `whole.py`'s feature vector, stepped by its lookup table, so phases, masks and the
+  potential H come from the unchanged `WholePuzzle`, `TorchWhole` and `TorchBaseline`.
+- `Structure.decode` is used once per solve, only to start the quotient half. Its choice among identical
+  pieces never reaches the network.
+
+### 3.3 The network (`core/token_net.py`)
+
+- **Trunk**: a pre-norm transformer with RMSNorm over the D tokens, using scaled dot-product attention with an
+  additive float bias. There is no Triton on this Windows laptop, so no FlexAttention and no `torch.compile`.
+  Above about 300 tokens the per-state bias gets big (22 GB at 600 tokens and batch 4,096); there, random
+  orthonormal colour codes would replace it.
+- **Value head**: V(s) = H(s) + r(s), with H the ladder potential and r pooled from the tokens.
+- **Effect head**:
+  - mu(a,p) = W phi(a,p), where phi is static per puzzle: the features of p and of dest(p), their relation,
+    [goal(dest) = goal(p)] and the shift.
+  - e(s,a) = sum_p (U h_p) * mu(a,p), computed as one channel-batched matrix product against the static
+    tensor.
+  - Exact per-child features are added: Delta H, Delta correct, the phase change and c(a). A small MLP then
+    gives A(s,a).
+  - Q(s,a) = c(a) + H(child) + r(s) + A(s,a), so A learns r(child) - r(s), a number on the scale of one
+    action.
+- **Masks**: phase masks (ladder) and legality masks (`core/partial.py`).
+
+### 3.4 Search
+
+`whole.py`'s phased beam search, with every child still materialised.
+- Stepping is cheap, and it keeps the goal test, duplicate detection and the cheaper-path rule exact.
+- Only the valuing changes: each beam state gets one forward pass, whose Q scores rank all its children.
+- The best kappa x width children are then valued by V (one pass each) and cut to width.
+- kappa = 1 is pure Q*; kappa = A_k is today's search.
+
+### 3.5 Training
+
+1. **Distillation first** (the probe below).
+2. **Then Q-learning.**
+   - Targets are y(s,a) = c(a) + H(child) + r_target(child). This is V of one child, not a minimum over its Q
+     outputs, which would bring back the Maltese drift.
+   - V's target is y at the online network's greedy action (a double estimator).
+   - The trained actions are the online top 4 plus 4 random allowed actions, so the head is accurate where the
+     search looks.
+3. **Bounds**: 0, and in a table rung's phase that rung's exact distance as a lower bound. The walk cost is not
+   an upper bound under a mask.
+4. **Losses**: MSE on r / scale at first (as in `whole.py`), then per-puzzle normalisation. HL-Gauss waits:
+   256 bins are 0.49 steps wide on the Tangram but 2.15 quarter turns on the Maltese.
+5. **Multi-puzzle**: one puzzle per micro-batch, several per optimizer step. Puzzles are sampled by
+   temperature (n^0.3), then by learning progress, with a floor per puzzle. Whole families are held out.
+
+## 4. Gates
+
+- **Gate 0 (toy)**: distil exact Q* labels (`exact_values` of `tests/test_whole.py`) into the token network.
+  Searches with its Q head must be optimal on average.
+- **Gate A (Tangram probe, `scripts/probe_qhead.py`)**: distil the whole-puzzle MLP
+  (`data/whole/tangram_extreme/learned_gated.best.pt`) into the token network, with no RL.
+  - Measure on states the search visits: the centred RMS of Q_S - Q_T, the greedy regret and recall@8.
+  - Search the 16 test states with the teacher (A), the student's V on every child (B), and the student's Q
+    with kappa 1, 2, 4 (C).
+  - Pass: C at kappa <= 2 solves 16/16, within 1.5 steps of B and 3 of A.
+  - Reading a failure: B passes and C fails means the effect head is the bottleneck. Both failing means the
+    trunk or the features are.
+- **Gate B**: Q-learning on the Tangram alone gives PASS at about 80 steps within 60 s per state.
+- **Gate C**: a corpus of at least 50 verified puzzles in at least 8 families (cubing.js exporter, compiled by
+  `core/geometry.py`).
+- **Gate D**: multi-puzzle pretraining on 16-64 puzzles. Every training puzzle passes a 16-state screen.
+- **Gate E**: held-out puzzles reach PASS several times faster than from scratch, and the curve over
+  N = 4 ... 256 decides the corpus size and the compute.
+
+## 5. Problems ahead, ranked
+
+1. **Precision per subproblem** (the Maltese lesson), made worse by more puzzles. Remedies: the advantage head,
+   double estimators, bounds, capacity, per-puzzle fine-tuning, and the ladder as fallback.
+2. **Long horizons.** The Maltese takes about 430 qt, and one edge flip costs 42 moves. Keep the phases until
+   measured.
+3. **Search and training time.** The transformer is 50-100x slower per state, so the Q head is needed.
+   Training runs at about 15 M states an hour. DeepCubeA-scale data (10 B) is out of reach on the laptop.
+4. **Scales and metrics** differ by puzzle (14 to 400+ moves). Normalise per puzzle.
+5. **Representation gaps.**
+   - Puzzles with no 3D model get structural features only.
+   - Stickers that turn in place need an in-plane direction.
+   - `core/geometry.py` compiles half-space moves only.
+   - Puzzles with no fixed piece need canonicalisation.
+6. **Bandaged puzzles** need a batched legality oracle. Route H (solve on the home puzzle after the shape front
+   end) comes first.
+7. **Corpus cost**: `auto.py` takes 12 s to 4 h per puzzle, and some puzzles exceed its limits.
+8. **Interference** between families.
+9. **Leakage of isomorphic puzzles** between train and test. Deduplicate by group order, orbits and
+   `bfs_level_sizes`.
+10. **Evaluation cost**: screen with 16 states, and run full acceptance on the anchor puzzles.
+11. **Compute**: the laptop fits 10-50 M-parameter models.
+12. **Outside information and licences**: puzzle definitions are input data; published solutions are never
+    targets. cubing.js is MPL-2.0/GPL-3.0.
+
+## 6. Status
+
+- 2026-11-26: research, plan and decisions. The branch merges `bandaged-puzzles` and `reward-shaped-rl`. Work
+  starts with the token spec and the probe.
+
+## Sources
+
+Puzzle solving:
+- DeepCubeA: https://doi.org/10.1038/s42256-019-0070-z
+- Q* search: https://arxiv.org/abs/2102.04518
+- Limited-horizon Bellman learning: https://arxiv.org/abs/2511.10264
+- DeepCubeAF: https://rlj.cs.umass.edu/2025/papers/Paper235.html
+- Takano: https://arxiv.org/abs/2106.03157
+- CayleyPy: https://arxiv.org/abs/2502.13266
+- CayleyPy RL: https://arxiv.org/abs/2502.18663
+- kSubS: https://arxiv.org/abs/2108.11204
+- AdaSubS: https://arxiv.org/abs/2206.00702
+- GSP: https://arxiv.org/abs/2605.25720
+- GOOSE: https://arxiv.org/abs/2312.11143
+
+Learning:
+- Dueling networks: https://arxiv.org/abs/1511.06581
+- Double DQN: https://arxiv.org/abs/1509.06461
+- HL-Gauss: https://arxiv.org/abs/2403.03950
+- PopArt: https://arxiv.org/abs/1809.04474
+- Rank, not estimate: https://arxiv.org/abs/2310.19463
+- Shaping (Ng et al.): https://mlanthology.org/icml/1999/ng1999icml-policy/
+- Policy distillation: https://arxiv.org/abs/1511.06295
+- Actor-Mimic: https://arxiv.org/abs/1511.06342
+
+Architecture:
+- Perceiver IO: https://arxiv.org/abs/2107.14795
+- TokenGT: https://arxiv.org/abs/2207.02505
+- DRRN: https://arxiv.org/abs/1511.04636
+- Effect-based actions: https://arxiv.org/abs/2304.12289
+- Equivariance at scale: https://arxiv.org/abs/2410.23179
+- Learned canonicalisation: https://arxiv.org/abs/2211.06489
+
+Transfer:
+- Soemers: https://arxiv.org/abs/2102.12375
+- Gato: https://arxiv.org/abs/2205.06175
+- Multi-Game DT: https://arxiv.org/abs/2205.15241
+- CoinRun: https://arxiv.org/abs/1812.02341
+- Procgen: https://arxiv.org/abs/1912.01588
+- XLand: https://arxiv.org/abs/2107.12808
+- AdA: https://arxiv.org/abs/2301.07608
+- AnyMDP: https://arxiv.org/abs/2502.02869
+- mT5: https://arxiv.org/abs/2010.11934
+- UniMax: https://arxiv.org/abs/2304.09151
+- PLR: https://arxiv.org/abs/2010.03934
+
+Puzzle sources:
+- cubing.js PuzzleGeometry: https://github.com/cubing/cubing.js
+- KPuzzle: https://standards.cubing.net/draft/3/kpuzzle/
+- CayleyPy: https://github.com/cayleypy/cayleypy
