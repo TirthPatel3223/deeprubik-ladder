@@ -64,15 +64,17 @@ class TokenQ:
     """The online and target token networks of one puzzle, and their training."""
 
     def __init__(self, tp: TorchPair, net: TokenNet, baseline: TorchBaseline, sampler: PhaseSampler,
-                 cfg: TokenQConfig | None = None, log: Callable[[str], None] | None = None) -> None:
+                 cfg: TokenQConfig | None = None, log: Callable[[str], None] | None = None,
+                 target_net: TokenNet | None = None, opt: torch.optim.Optimizer | None = None) -> None:
+        """``target_net`` and ``opt`` are shared when one network learns several puzzles (core/token_multi.py)."""
         self.tp, self.net, self.baseline, self.sampler = tp, net, baseline, sampler
         self.cfg = cfg or TokenQConfig()
         self.log = log or (lambda msg: print(msg, flush=True))
         self.online = TokenValue(net, tp, baseline)
-        self.target_net = copy.deepcopy(net).eval()
+        self.target_net = target_net if target_net is not None else copy.deepcopy(net).eval()
         self.target = TokenValue(self.target_net, tp, baseline)
         self.target_is_zero = True
-        self.opt = torch.optim.AdamW(net.parameters(), lr=self.cfg.lr, weight_decay=0.01)
+        self.opt = opt if opt is not None else torch.optim.AdamW(net.parameters(), lr=self.cfg.lr, weight_decay=0.01)
         self.update = 0
         self.itr = 0
         self.since_sync = 0

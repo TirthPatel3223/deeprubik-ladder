@@ -21,6 +21,7 @@ metric does not change the scale the weights work at.
 """
 from __future__ import annotations
 
+import contextlib
 from dataclasses import asdict, dataclass
 
 import torch
@@ -134,7 +135,8 @@ class TokenValue:
         self.amp = amp and tp.device.type == "cuda"
 
     def _autocast(self):
-        return torch.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=self.amp)
+        # A disabled CUDA autocast still queries the device, which fails on a machine without one.
+        return torch.autocast(device_type="cuda", dtype=torch.bfloat16) if self.amp else contextlib.nullcontext()
 
     def potential(self, states: torch.Tensor) -> torch.Tensor:
         u = self.tp.unsolved(states)

@@ -77,7 +77,7 @@ def main() -> None:
     wp = WholePuzzle(ladder, mask="rung")
     frames, empty = frames_for(entry.name)
     spec = build_token_spec(wp, frames, empty, name=entry.name)
-    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    dev = "cuda" if torch.cuda.is_available() and torch.cuda.device_count() > 0 else "cpu"
     tp = TorchPair(wp, spec, dev)
     out = Path(args.out) if args.out else Path("data") / "universal" / "tokens" / entry.name / f"{args.ladder}_{args.baseline}.pt"
     best_path = out.with_name(out.stem + ".best.pt")

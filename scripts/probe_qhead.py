@@ -214,7 +214,7 @@ def main() -> None:
     args = ap.parse_args()
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
-    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    dev = "cuda" if torch.cuda.is_available() and torch.cuda.device_count() > 0 else "cpu"
 
     entry = get_puzzle(args.puzzle)
     radius = args.radius if args.radius is not None else (4 if args.puzzle == "toy" else 7)

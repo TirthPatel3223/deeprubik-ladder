@@ -18,7 +18,7 @@ from core.whole import PhaseSampler, TorchBaseline, WholeConfig, WholePuzzle, Wh
 from puzzles.toy.two_face_corners import LADDER
 from tests.test_whole import exact_values
 
-DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+DEVICE = "cuda" if torch.cuda.is_available() and torch.cuda.device_count() > 0 else "cpu"
 
 
 def _quiet(_msg: str) -> None:
