@@ -249,7 +249,9 @@ def _cheapest_copy(h: torch.Tensor, g: torch.Tensor) -> torch.Tensor:
 def phased_beam_search(tw: TorchWhole, value_fn: ValueFn, start: torch.Tensor, width: int = 4096,
                        max_steps: int = 400, weight: float = 0.3, expand_children: int = 1 << 21,
                        deadline: float | None = None, stats: dict | None = None,
-                       budget: float | None = None) -> tuple[list[int], float] | None:
+                       budget: float | None = None,
+                       child_score: Callable[[torch.Tensor, int, torch.Tensor], torch.Tensor] | None = None,
+                       rerank: int = 1) -> tuple[list[int], float] | None:
     """Beam search on the whole puzzle in which each state is expanded with its own phase's actions.
 
     Otherwise as core.search.beam_search: duplicates are dropped (64-bit hash), children are scored by
@@ -261,7 +263,13 @@ def phased_beam_search(tw: TorchWhole, value_fn: ValueFn, start: torch.Tensor, w
     beam is also cut, best first, where its states would make more than ``width * budget`` children, so phases with
     many actions keep fewer states (the time of a step is the time to value its children). A ``stats`` dict is filled
     with the steps, the step of the first solution, the children made and valued, and the time spent valuing them
-    (synchronised, so only for profiling)."""
+    (synchronised, so only for profiling).
+
+    With ``child_score(parents, k, kids)`` every child is still made (stepping is cheap, and it keeps the goal test,
+    duplicate detection and the cheaper-path rule exact), but it is valued from its parent: ``child_score`` returns
+    each child's estimated cost-to-go from one pass over the parents (core/token_net.py's Q values). The pool then
+    keeps the ``rerank * width`` best children by that score, and when ``rerank`` > 1 they are valued by
+    ``value_fn`` and cut to ``width``. ``rerank`` 1 is Q* search; ``value_fn`` alone is the search above."""
     tq = tw.tq
     if stats is not None:
         stats.update(steps=0, first_solution_step=None, children=0, valued=0, value_seconds=0.0, per_step=[])
@@ -304,6 +312,16 @@ def phased_beam_search(tw: TorchWhole, value_fn: ValueFn, start: torch.Tensor, w
                 kg = (g[r][:, None] + tw.costs[k][None, :]).reshape(-1)
                 par = r.repeat_interleave(n_act)
                 act = tw.ids[k].repeat(r.shape[0])
+                sc = None
+                if child_score is not None:
+                    if stats is not None:
+                        torch.cuda.synchronize(dev) if dev.type == "cuda" else None
+                        t_val = time.time()
+                    sc = child_score(beam[r], k, kids).reshape(-1)
+                    if stats is not None:
+                        torch.cuda.synchronize(dev) if dev.type == "cuda" else None
+                        stats["value_seconds"] += time.time() - t_val
+                        stats["valued"] += r.shape[0]
                 solved = tq.is_goal(kids)
                 if solved.any():
                     cand = torch.where(solved, kg, torch.full_like(kg, float("inf")))
@@ -315,11 +333,13 @@ def phased_beam_search(tw: TorchWhole, value_fn: ValueFn, start: torch.Tensor, w
                             stats["first_solution_step"] = step
                 keep = ~solved & (kg < best_cost)
                 kids, kg, par, act = kids[keep], kg[keep], par[keep], act[keep]
+                sc = None if sc is None else sc[keep]
                 if kids.shape[0] == 0:
                     continue
                 h = tq.hash(kids)
                 u = _cheapest_copy(h, kg)                                     # sorted by hash
                 kids, kg, par, act, h = kids[u], kg[u], par[u], act[u], h[u]
+                sc = None if sc is None else sc[u]
                 # drop states expanded before at no greater cost, and states the pool holds at no greater cost
                 pos = torch.searchsorted(visited, h).clamp_(max=visited.shape[0] - 1)
                 fresh = (visited[pos] != h) | (kg < visited_g[pos])
@@ -329,21 +349,25 @@ def phased_beam_search(tw: TorchWhole, value_fn: ValueFn, start: torch.Tensor, w
                 kids, kg, par, act, h = kids[fresh], kg[fresh], par[fresh], act[fresh], h[fresh]
                 if kids.shape[0] == 0:
                     continue
-                if stats is not None:
-                    torch.cuda.synchronize(dev) if dev.type == "cuda" else None
-                    t_val = time.time()
-                f = weight * kg + value_fn(kids).reshape(-1)
-                if stats is not None:
-                    torch.cuda.synchronize(dev) if dev.type == "cuda" else None
-                    stats["value_seconds"] += time.time() - t_val
-                    stats["valued"] += kids.shape[0]
+                if sc is not None:
+                    f = weight * kg + sc[fresh]
+                else:
+                    if stats is not None:
+                        torch.cuda.synchronize(dev) if dev.type == "cuda" else None
+                        t_val = time.time()
+                    f = weight * kg + value_fn(kids).reshape(-1)
+                    if stats is not None:
+                        torch.cuda.synchronize(dev) if dev.type == "cuda" else None
+                        stats["value_seconds"] += time.time() - t_val
+                        stats["valued"] += kids.shape[0]
                 cand = (kids, kg, par, act, h, f)
                 if pool is not None:
                     cand = tuple(torch.cat([a, b]) for a, b in zip(pool, cand))
                     u = _cheapest_copy(cand[4], cand[1])
                     cand = tuple(x[u] for x in cand)
-                if cand[0].shape[0] > width:
-                    top = torch.topk(cand[5], width, largest=False).indices
+                cap = width * max(1, rerank) if child_score is not None else width
+                if cand[0].shape[0] > cap:
+                    top = torch.topk(cand[5], cap, largest=False).indices
                     top = top[torch.argsort(cand[4][top])]                    # back in hash order
                     cand = tuple(x[top] for x in cand)
                 pool = cand
@@ -353,6 +377,12 @@ def phased_beam_search(tw: TorchWhole, value_fn: ValueFn, start: torch.Tensor, w
             stats["per_step"].append((step, int(ph.min()), int(ph.max()), made, round(time.time() - t_step, 3)))
         if pool is None:
             break
+        if child_score is not None and rerank > 1 and pool[0].shape[0] > width:
+            v = value_fn(pool[0]).reshape(-1)                                # value the Q-ranked candidates
+            f = weight * pool[1] + v
+            top = torch.topk(f, width, largest=False).indices
+            top = top[torch.argsort(pool[4][top])]
+            pool = tuple(x[top] for x in pool[:5]) + (f[top],)
         if budget is not None:
             order = torch.argsort(pool[5])
             keep = order[torch.cumsum(n_kids[tw.phase(pool[0][order])], 0) <= width * budget]
