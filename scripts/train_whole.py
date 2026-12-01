@@ -90,6 +90,8 @@ def main() -> None:
     ap.add_argument("--out", default=None, help="checkpoint (default: data/whole/<puzzle>/<ladder>_<baseline>.pt)")
     ap.add_argument("--baseline", choices=BASELINES, default="gated", help="reward shaping (core/whole.py)")
     ap.add_argument("--mask", choices=MASKS, default="rung", help="actions a state may take (core/whole.py)")
+    ap.add_argument("--penalty", type=float, default=0.0,
+                    help="extra cost of an allowed action outside the phase's rung (with --mask progress or none)")
     ap.add_argument("--init", default=None, help="start from this checkpoint's network (e.g. one trained under a tighter mask)")
     ap.add_argument("--rung-costs", default=None, help="mean cost of each rung, comma separated (default: measured)")
     ap.add_argument("--minutes", type=float, default=180.0, help="training time cap, over resumes")
@@ -128,6 +130,8 @@ def main() -> None:
                          "(default off; overrides as above)")
     ap.add_argument("--force-sync", type=int, default=None,
                     help="update the target network at least every this many updates (default 4; overrides as above)")
+    ap.add_argument("--rung-keys", action="store_true",
+                    help="test searches: duplicates by the phase's own slots (core.whole.phased_beam_search)")
     ap.add_argument("--fresh", action="store_true", help="start over instead of resuming")
     ap.add_argument("--no-ladder-reference", action="store_true", help="do not solve the test states with the ladder")
     args = ap.parse_args()
@@ -145,7 +149,8 @@ def main() -> None:
     metric = notation.metrics[0][0]
     if args.test_time is None:
         args.test_time = solve_time_limit(puzzle)
-    tag = f"{args.ladder}_{args.baseline}" + ("" if args.mask == "rung" else f"_{args.mask}")
+    tag = (f"{args.ladder}_{args.baseline}" + ("" if args.mask == "rung" else f"_{args.mask}")
+           + (f"_pen{args.penalty:g}" if args.penalty > 0 else ""))
     out = Path(args.out) if args.out else Path("data") / "whole" / entry.name / f"{tag}.pt"
     best_path = out.with_name(out.stem + ".best.pt")
     record_path = out.with_name(out.stem + ".train.json")
@@ -155,9 +160,9 @@ def main() -> None:
         print(msg, flush=True)
         log_lines.append(msg)
 
-    wp = WholePuzzle(ladder, mask=args.mask)
+    wp = WholePuzzle(ladder, mask=args.mask, penalty=args.penalty)
     log(f"{entry.title}, ladder {args.ladder}: whole state of {wp.quotient.n_slots} slots, {len(wp.actions)} actions; "
-        f"mask {args.mask}, actions per phase: " + ", ".join(f"{p.name} {len(p.actions)}" for p in wp.phases))
+        f"mask {args.mask}" + (f", off-rung penalty {args.penalty:g}" if args.penalty > 0 else "") + ", actions per phase: " + ", ".join(f"{p.name} {len(p.actions)}" for p in wp.phases))
     rung_costs = (tuple(float(x) for x in args.rung_costs.split(",")) if args.rung_costs
                   else MEASURED_RUNG_COSTS.get((entry.name, args.ladder), ()))
     if args.baseline != "none" and len(rung_costs) != wp.n_phases:
@@ -206,6 +211,9 @@ def main() -> None:
         + (f"; averaged target network, tau {value.cfg.target_tau:g}" if value.cfg.target_tau > 0 else ""))
 
     value.search_budget = args.budget
+    value.search_rung_keys = args.rung_keys
+    if args.rung_keys:
+        log("test searches: duplicates by rung keys")
     if args.budget is not None:
         log(f"test searches: at most {args.budget:g} children per beam state per step")
     scrambles = deep_scrambles(AcceptanceConfig(n_states=args.test_states, seed=1), puzzle.num_moves)

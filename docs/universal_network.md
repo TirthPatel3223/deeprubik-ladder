@@ -19,6 +19,10 @@ The user's decisions (2026-11-26):
 - The training corpus comes from a **cubing.js PuzzleGeometry exporter** in Cube_Modeling.
 - **Laptop first**; a rented GPU only if the measured scaling curve calls for it.
 
+Changed by the user (2026-11-27): **solving an unseen puzzle with no extra training (inference only) is the primary
+goal**; fine-tuning is secondary. Training puzzles may therefore be learned from their own specialist networks as
+teachers (multi-teacher distillation, §6): a new puzzle needs no teacher, because it gets inference only.
+
 Earlier decisions that still hold:
 - 100% solved and shorter than the ladder.
 - No rung information as a network input (masks applied by the trainer and the search are fine).
@@ -108,6 +112,21 @@ Earlier decisions that still hold:
 - Counters get a cyclic code of (value - goal).
 - Raw colour ids and orbit ids never enter.
 
+**Home distances** are optional (`TokenNetConfig.home`, `--home`). They are the user's start -> goal vectors on the
+state side.
+- Each colour token gets the fewest moves that carry its content to a position of its orbit where that colour
+  belongs. These are encoded like the distance relations: 1, 2 or 3 moves, exp(-d/2), and unreachable.
+- Each child gets the change of their sum, as Delta correct is given.
+- Both come from M and the position graph, so the invariances below still hold.
+- On the Tangram's walk states, the summed distance tracks the teacher's value better than the count of wrong
+  positions: correlation 0.73 against 0.56 in the large phase, and 0.75 against 0.63 in the small phase
+  `[measured]`.
+- Added because Gate B's Q-learning seemed to fail on precision (§6).
+  - Distilled, they improve the ranking and the search: 81.1 steps against 85.2, with the teacher at 78.3.
+  - They do not change V's fall per move.
+  - That fall turned out to be a poor measure of precision. An independently trained MLP falls about as little along
+    the teacher's picks (§6, "Correction").
+
 **Static relations**, as attention biases:
 - same orbit;
 - same piece, from the pair-orbit test of `core/structure.py` (`discover.linked_orbits` is the wrong
@@ -148,6 +167,152 @@ A state is one uint8 row, [quotient S | visible D].
   - Q(s,a) = c(a) + H(child) + r(s) + A(s,a), so A learns r(child) - r(s), a number on the scale of one
     action.
 - **Masks**: phase masks (ladder) and legality masks (`core/partial.py`).
+
+### 3.3a Three groups of tokens (the user's design, 2026-11-29)
+
+The user asked for three groups of inputs, each of any size: (1) the state and the goal on the sphere, (2) the axes of
+the puzzle's primitive moves, (3) the effect of every action allowed in the phase, macros included. The user
+accepted every proposed default:
+- The goal is folded into the position tokens (correct, colour match M), not given as tokens of its own: twice the
+  tokens is about 4x the attention, and colour ids mean nothing except as relations.
+- One generator token per turning region: the Tangram's U, D, F, R, L (U and D share a line) and the Maltese's U, L,
+  F. Found without geometry: moves that are powers of one permutation (`core.tokens.generator_families`).
+- Geometry enters as pairwise invariants only, never as raw coordinates. A 3D model is required from now on.
+- Solved goal only. An unseen puzzle takes its macros and masks from the ladder designer.
+- Exact per-sticker effect features are allowed. Laptop scale (10-50 M parameters).
+- Designs are compared by short distillation probes on the Tangram (Gate A's setup) before any RL.
+
+**Group 2** (`TokenNetConfig.generators`, `--generators`). Per generator: log order, half turn, share of positions
+moved, moves in the family, has geometry. Relations, as attention biases:
+- to positions: moved by it, cycle length / order, and with geometry the cosine of the position's direction with
+  the axis (signed and absolute), its distance off the axis line, and normal . axis;
+- to generators: self, commute, axis cosine (signed and absolute), overlap of the regions.
+
+Axes come from the 3D model's rotation by the right-hand rule (`rotation_axis`). The Maltese's come from
+`puzzles/maltese_gear/geometry.py`; its frames use the face axis nearest each centroid as the normal, exact for face
+stickers and 22.5 deg off for a gear's cap. Measured: the Tangram's U and D axes are opposite and commute, F, R, L
+are 120 deg apart; the Maltese's three are orthogonal.
+
+**The encoder** runs over [positions ; generators]: one shared attention, a feed-forward per group (BEiT-3's
+multiway layout), and a bias projection per pair of groups. Pooling for V reads the positions only.
+
+**Group 3** (`TokenNetConfig.dec_layers`, `--dec-layers`, `--d-dec`, `--dec-heads`). One token per allowed action of
+the phase, started from e(s,a), the exact child features and its static facts (cost, primitive, share moved, word
+length, generators used). It reads the encoder's tokens through cross-attention. The bias of action a on position p
+is a learned projection of a's exact effect on p's content (`TorchPair.effect_relations`): moved, lands home,
+leaves home, stays home, and the change of its home distance. The bias on generator g comes from a's word: uses g,
+share of turns, net turn as an angle, mean place in the word. Nothing reads the actions back, so one encoder pass
+serves every child. With `dec_layers` = 0 the MLP advantage head of §3.3 is used, so earlier checkpoints load.
+
+`tests/test_tokens.py` checks: the generator families and their axes; the generator relations unchanged by
+rotations; the effect relations against the stepped children; and, for each of the four variants, the network
+unchanged by renumbering positions and generators or recolouring, and a gradient reaching every parameter.
+
+**Speed** `[measured 2026-11-29: scratchpad bench.py, Q pass of 1,024 parents, d 192, 4 layers, home on]`. Two
+findings speed up every variant:
+- The encoder's bias was built from a permuted view, so attention got a mask whose last dimension was not
+  contiguous and took a slow path. Making it contiguous cut the encoder from 113 to 50 ms.
+- The RMS norm now uses PyTorch's fused kernel, 7.5x faster, at one bf16 rounding of difference. Attention tries
+  cuDNN first: with a bias it is 2-3x faster here, and agrees to bf16 rounding in both directions. It cannot give
+  the bias a gradient, so training uses the memory-efficient kernel.
+
+| Parents valued per second | Tangram, 192 actions | Maltese, 696 actions |
+|---|---|---|
+| Network of §3.3, before the fixes | 8,500 | 5,400 |
+| Network of §3.3 | 22,500 | 13,400 |
+| + generators | 23,100 | 12,600 |
+| + generators + decoder (2 layers, width 96) | 13,700 | 5,000 |
+
+The generators cost almost nothing (+0.9 M parameters, mostly their feed-forwards). The decoder costs 0.6x
+throughput on the Tangram and 0.37x on the Maltese's 696-action phase.
+
+**Probes run on the Maltese first** (the user's direction, 2026-11-29: it is the bottleneck of every test). The
+reference is the network of §3.3 distilled from the ladder for 180 min (1.86 M parameters, home distances, 77,219
+steps, before the speed fixes; `data/universal/probe/maltese/step1_ladder_192x4_home_180min.log`). It solved 0 of
+the 16 test states, where its teacher solved 16 at 400.9 quarter turns. In the 696-action gear_parity phase its Q
+head's regret was 4.25 and its recall@8 0.23.
+- Teacher: the ladder (`--teacher ladder`). The 42.5 M-parameter single network takes 147 s to label a 200,000-state
+  pool, against 14 s.
+- Three variants, 120 min each, otherwise identical (`scripts/runs/maltese_arch_probes.cmd`): generators + decoder,
+  generators only, and the network of §3.3 with the speed fixes.
+
+### 3.3b Piece tokens (2026-11-29)
+
+**Why** `[measured 2026-11-29, scratchpad student_phases.py and parity_phase.py: the same 1,500 sampled states
+per phase; regret in quarter turns per decision against the ladder teacher]`:
+
+| Phase (actions) | "Pick the cheapest action" | 42.5 M single network (PASS) | Sticker-token network, 21k steps |
+|---|---|---|---|
+| corners (6) | 1.19 | 0.49 | 0.95 |
+| gear_parity (696) | 4.36 | 4.32 | 4.07 |
+| gear_rot (669) | 4.21 | 0.09 | 4.75 |
+| gear_col (376) | 4.47 | 0.69 | 4.33 |
+| ring (72) | 13.81 | 0.67 | 6.18 |
+
+- The sticker network had not learned the values: V on every child ranked no better than its Q head, and in corners
+  its V error (2.34) was close to the spread of the teacher's values (2.98). The single network reads the ladder's
+  decoded pieces; the sticker tokens see colours only as matches with the goal and must find the pieces themselves.
+- gear_parity is learned by no network. Its exact distance is nearly independent of how many gears have the wrong
+  parity (R^2 of an additive model 0.01), like decoding a binary code. gear_rot is not additive either (R^2 -0.07),
+  yet the single network learns it: unexplained.
+
+**The representation** (`core/pieces.py`, `--pieces`). One token per slot of every kind of piece found by
+`core/structure.py`; the Maltese has 73 (7 corners, 18 ring pieces, 24 gear colours, 24 gear rotations), against 144
+sticker tokens. Its state is the `full` feature of every orbit, a third part of each paired state
+[ladder features | stickers | piece classes], stepped exactly by every action. Per token: correct; the fewest moves
+to a slot where the piece would look solved, orientation included; its turn relative to that slot; the share of
+valid homes. Pairs: the 17 relations of the sticker tokens between slots, and H[b, q] = the piece in b would look
+solved in q. Identical pieces simply have several valid homes (each Maltese gear colour has 4), so nothing depends
+on which twin is where. The effect relations of the action decoder are taken at the piece level.
+
+`tests/test_pieces.py`: piece classes stepped by every action equal those decoded from the stepped stickers, on the
+toy and the Maltese; the Maltese's 73 tokens, its gears' 4 homes and its unique corners; the effect relations against
+the children; a gradient to every parameter; and recolouring changes nothing.
+
+**Result: the piece-token network solves the Maltese** `[measured 2026-11-30, data/universal/probe/maltese/
+pieces_vonly_192x4_382min_w1024.json; scripts/runs/maltese_pieces_vonly_large.cmd paused at 382 min, step 115,000]`.
+V only (`--no-q`), 2.75 M parameters (width 192, 4 layers, generator tokens), 2,048 states and children a step,
+distilled from the ladder. Searched with V on every child, on the 16 deep scrambles (seed 1):
+
+| Searcher | Beam width | Solved | Mean quarter turns | Seconds per state |
+|---|---|---|---|---|
+| Teacher (ladder) | 4,096 | 16/16 | 400.9 | 14.6 |
+| Teacher (ladder) | 1,024 | 16/16 | 498.3 | 6.4 |
+| **2.75 M piece-token network** | 1,024 | **16/16** | **451.8** | 163.2 |
+| 0.33 M piece-token network (180 min) | 4,096 | 13/16 | 468.0 | 154.4 |
+
+- At the same width the student is shorter than its teacher on 12 of 16 states. At width 4,096 and 176 s it
+  timed out on its first state: valuing every child is the cost (about 25 times the teacher's time at width 1,024).
+- Its regret per decision (V on children; 1,600 states a phase): corners 0.67, gear_parity 0.48, gear_rot 1.73,
+  gear_col 1.08, ring 1.50. The old 3.2 M MLP after 60 min: 0.50, 3.11, 0.27, 0.96, 0.83.
+- Loss scaled per phase (`--phase-scale`) did not help corners at 60 min (0.93 against 1.01; V error unchanged),
+  and slowed the other phases.
+- A gear_rot fit (scratchpad `gear_rot_fit.py`, 8 min a variant): a plain MLP on the piece tokens' inputs,
+  flattened, reached RMS 1.74 against 2.91 on the old network's ladder inputs. The token network learns as much per
+  position, but processes about 12,000 positions a second against 250,000+ for an MLP. Its limit is throughput,
+  not its inputs.
+- Stage 2, the Q head on the frozen network with its own V as the teacher (`scripts/runs/maltese_qhead_self.cmd`,
+  `qhead_self_192x4_120min.json`; 0.60 M trained; pools of about 47,000 positions labelled at 155 a second, each
+  seen about 30 times; stopped at 61 min when held-out regret stopped falling): gear_parity regret 4.07 and
+  recall@8 0.18, gear_rot 4.20 and 0.23, gear_col 2.58 and 0.54, ring 3.93 and 0.73, corners 1.30. Searches at
+  width 1,024 with Q choosing kappa x 1,024 children for V: kappa 1 solved 13/16 at 1,820 quarter turns (20.5 s
+  per state), kappa 2 15/16 at 1,460 (23.3 s), kappa 4 15/16 at 1,014 (29.4 s; median 1.74 x V's length).
+  Fast, but the Q head is far from V's ranking.
+- The same Q head with the ladder as the teacher and every label used once (`--once`,
+  `scripts/runs/maltese_qhead_ladder_once.cmd`, `qhead_ladder_once_192x4_90min.json`; about 9 M positions in 46 min,
+  labelling 44% of the time): held-out regret against the ladder flat from 15 to 45 min (gear_parity 4.01, 4.04,
+  4.08; gear_rot 4.12, 3.88, 3.95; ring 6.03, 5.04, 4.88; corners 1.16 to 1.18, as picking at random). So fresh data
+  did not move the gear phases: not memorising, but what a head reading only the parent can represent. Searches got
+  worse: kappa 1 3/16 at 2,953, kappa 2 13/16 at 2,385, kappa 4 13/16 at 1,219 (47 s per state). The head
+  short-lists for V but learned the ladder's values, and the search ranks children across the whole beam, so Q must
+  match V's scale between parents as well: a short-lister must learn the values of what makes the final choice.
+
+**Pausing.** `scripts/probe_qhead.py` can be stopped at any time and continues when started again with the same
+`--tag` (`--fresh` starts over). Training saves `<tag>.resume.pt` every round, with the network, optimiser, step,
+training time used and search states. `<tag>.pause` saves at once and exits. The evaluation saves its diagnostics and
+every finished test-state search to `<tag>.progress.json`. The teacher's searches are shared by runs with the same
+settings (`teacher_<hash>.json`). Checked on the toy: paused in training, resumed at step 1,000 with 0.9 of 1.0 min
+used; paused in the student's searches, resumed after the finished states.
 
 ### 3.4 Search
 
@@ -458,6 +623,175 @@ and the phased search, and nothing else.
   - `--diag-every` prints the Q head's regret and recall@8 on held-out states during training.
   - `scripts/train_tokens.py` takes the same options for Gate B, plus the target rule (`--v-target`, `--top`,
     `--explore`, `--all-below`).
+- **Gate B, first run: the online top 8 plus 4 random actions backed up per state, 32,768 states per update**
+  `[measured: train_tokens.py --puzzle tangram_extreme --ladder learned --baseline gated --minutes 180 --d 192
+  --layers 4 --heads 8 --d-effect 32 --hidden 128 --top 8 --all-below 8 --rank-weight 0.2 --rank-tau 0.15
+  --lr-decay cosine --rerank 1; data/universal/tokens/tangram_extreme/gateB.*]`.
+  - It was paused at update 35 and resumed unchanged. Rerunning with the same `--out` resumes, and the record
+    counts the checkpoint's own training time.
+  - It was stopped at update 205, after 174.6 min.
+
+  | Test (16 states) | Solved | Mean steps (frame, large, small) | s per state |
+  |---|---|---|---|
+  | 15 and 31 min | 0 of the first 4 | | |
+  | 46 min (update 53) | 15 | 134.8 (7.3, 91.2, 44.7) | 16.4 |
+  | 61 min | 14 | 184.3 (7.4, 140.6, 46.4) | 24.8 |
+  | 76 min | 7 | 238.7 (9.3, 194.9, 47.1) | 46.0 |
+  | 91 to 153 min (5 tests) | 0 of the first 4 | | |
+  | 169 min (update 198) | 8 | 120.6 (6.6, 83.0, 41.2) | 35.3 |
+
+  - The values swing instead of settling. The training targets' mean rose from 60 to 90 and came back to 60.
+  - The signed V error against the teacher, on 6,000 fresh walk states, at updates 35, 53, 70, 86, 104 and 205:
+    - frame +11.3, +4.7, +1.5, -3.6, -4.9, +9.5;
+    - large -5.2, -9.7, -6.4, +0.4, +9.8, -4.2;
+    - small -13.2, +2.3, +10.9, +20.4, +33.2, -6.6.
+- **Gate B, second run: every action backed up** (`--all-below 200 --states 4096`, so r's target is DAVI's full
+  one-step backup) `[measured: the same command with --all-below 200 --states 4096 --fresh;
+  data/universal/tokens/tangram_extreme/gateB_full.*]`. It was stopped at update 60.
+
+  | Test (16 states) | Solved | Mean steps (frame, large, small) | V error: frame, large, small |
+  |---|---|---|---|
+  | 16 min | 8 | 188.9 (7.6, 142.8, 46.2) | +14.8, -2.3, -7.7 |
+  | 31 min (update 36) | **16** | 149.2 (7.2, 108.8, 45.0), 14.5 s per state | +9.5, -5.4, -1.4 |
+  | 46 min | 1 | the rest timed out | +4.8, -9.2, +8.5 |
+
+  - This is the first time a token network solved all 16 test states. The drift is the same as in the first run,
+    only sooner.
+  - A small phase rated too high and a large phase rated too low make finishing the large phase look like a loss,
+    so the search stalls there.
+  - The move ranking did not improve. It lost 3.6 to 3.8 steps per large-phase decision on the walk states; the
+    distilled student loses 2.1.
+- **Why Gate B fails, first diagnosis: the token network is not precise enough to learn from its own targets.**
+  The correction below withdraws most of this.
+  - How far V falls along the teacher's best move, on the same walk states:
+
+    | Phase (move cost) | Teacher (MLP) | Distilled student (rank + decay) | Gate B, both runs |
+    |---|---|---|---|
+    | frame (1.0) | 0.68 | 0.27 | 0.09 to 0.19 |
+    | large (5.2) | 4.92 | 3.71 | 0.93 to 2.25 |
+    | small (10.0) | 9.93 | 5.55 | 3.4 to 4.8 |
+
+  - Where V falls by less than the move's cost, the one-step target sits above V, so each target refresh lifts the
+    values.
+  - DAVI's target (every action) applied to each network, valuing children with the network itself. One refresh
+    would move V by:
+    - the MLP: +0.32, +0.24, +0.07 (frame, large, small);
+    - the distilled student: +0.24, +0.07, **+2.03**.
+
+    So even started at the teacher's values, the token network's small phase climbs.
+  - The large phase is pushed the other way.
+    - Gate B's siblings carry errors of 2.4 to 3.0 steps (centred RMS; the distilled student 1.6), against a
+      5.2-step move.
+    - The least of 163 noisy children is then too low. This is the single Maltese network's failure
+      (`docs/one_network.md`).
+  - It also trusts its own picks. Along its chosen large-phase move, its own V falls by 7.3 (the move costs 5.4),
+    but the teacher's by 1.3.
+  - It is not the target rule. At update 70 of the first run, the least target over the online top 8 and over
+    every action agreed within 0.01 in every phase.
+  - It is not capacity. Distilled, the same network solves 16 of 16 at 85.8 steps.
+  - The MLP (8.6 M parameters, one-hot input, DAVI over every child of 200,000 states per update) fits each round
+    of targets before the next. Its loss reached the refresh threshold in 145 of 150 updates, with only 1 refresh
+    forced. In Gate B's first run, 37 of 66 refreshes were forced after 4 updates. The token network values
+    about 100x fewer states per second.
+  - Next: give the network its home distances (§3.1), and test them by distillation before any more RL.
+- **Home distances, distilled** `[measured: probe_qhead.py --minutes 60 --d 192 --layers 4 --rank-weight 0.2
+  --rank-tau 0.15 --lr-decay cosine --diag-every 5 --home --tag home_192x4_60min;
+  data/universal/probe/tangram_extreme/home_192x4_60min.json]`. This is the rank + decay run with `--home` added.
+
+  | 1.86 M, 60 min | Q head regret, held out: frame, large | Walk states: frame, large, small | Search, kappa 1 | Kappa 2 |
+  |---|---|---|---|---|
+  | Rank + decay | 0.40, 2.36 | 0.36, 2.11, 3.82 | 85.8 (8.7 s) | 85.2 (24.3 s) |
+  | + home distances | 0.28, 1.79 | 0.28, 1.58, 3.19 | 83.2 (8.2 s) | **81.1** (22.1 s) |
+
+  - Both solve all 16 states. At 2.8 steps behind the teacher's 78.3, the student now meets Gate A's criterion
+    against A (3 steps) for the first time. The comparison with B (V on every child) was not run.
+  - Training loss r at step 5,000: 0.039, against 0.099. After 15 minutes it ranked large-phase moves as well as
+    rank + decay did after 44.
+  - V's fall along the teacher's best move hardly changed: 0.34, 3.77 and 5.95 (frame, large, small). Nor did the
+    push of its own targets: +0.20, +0.22 and +1.85.
+- **Correction: the precision gap was mostly the teacher's own noise.** A second MLP was trained independently on
+  the same rung-masked cost-to-go (`data/whole/tangram_extreme/learned_none.best.pt`, no potential, 78.2 steps).
+  It and the students valued every child of the same 1,000 walk states per phase `[measured: scratchpad
+  slope_random.py]`. A is the distillation teacher.
+
+  | Phase | A and B pick the same move | V's fall along A's pick: A, B, home student | Correlation with A's centred child values: B, home student |
+  |---|---|---|---|
+  | frame | 45% | 0.68, 0.66, 0.34 | 0.65, 0.49 |
+  | large | 39% | 4.92, 4.47, 3.77 | 0.88, 0.82 |
+  | small | 30% | 9.93, 6.16, 5.95 | 0.72, 0.78 |
+
+  - Each network's fall along its own pick includes the noise that made it pick that move. B's V falls by 9.35
+    along B's own small-phase pick, and A's by only 6.84. Where A and B pick the same move, both fall by about
+    10.5, and the home student's by 8.5.
+  - So in the large and small phases the token network is nearly as close to A as another MLP is. Only the frame
+    phase is clearly less precise.
+  - The push of a network's own targets says how far it is from its own fixed point. The MLPs were trained to
+    theirs (B: +0.00, -0.17, +0.65). The distilled students never were.
+  - What still differs is the training:
+
+    | Per target refresh | MLP | Gate B, second run |
+    |---|---|---|
+    | Fresh states labelled | about 200,000 | about 14,000 |
+    | Gradient samples | about 850,000 | about 116,000 |
+    | Refreshes made at the loss threshold | 145 of 150 updates | 0 of 17 (all forced after 4 updates) |
+
+    The second run's loss stayed at 0.08 to 0.14, against the 0.05 threshold.
+  - Open: is it the network or the training budget? Neither has been tested without the other. (Answered by the hold
+    tests below: from a good start, neither breaks it.)
+- **Hold tests: start from good values and see whether the training keeps them** `[measured: scratchpad
+  hold_test.py; the 16 test states searched after the last refresh]`.
+
+  | Start, budget | Refreshes | V error against A after the last: frame, large, small | Solved | Steps (at the start) |
+  |---|---|---|---|---|
+  | MLP A, its own (200,000 states; refresh at the threshold) | 10 | +2.4, +1.1, +0.5 | 16 | 80.1 (78.3) |
+  | MLP A, Gate B's (4,096 states; refresh forced every 4 updates) | 20 | -2.0, -0.9, +0.9 (large down to -4.3 at refresh 9) | 16 | 83.4 (78.3) |
+  | Home student, Gate B's second run | 10 | +5.2, +4.0, +1.7 (small up to +5.3 at refresh 6) | 16 | 85.2 (83.2, kappa 1) |
+
+  - From a good start, neither the network nor the budget breaks the training. The token network holds about as
+    well as the MLP does on the same budget.
+  - The token network moved towards its own fixed point. The push of its own targets fell to +0.29, +0.11 and +0.61
+    (from +0.20, +0.22 and +1.85). Its large-phase regret on the walk states rose from 1.58 to 1.95.
+  - So Gate B fails while learning from scratch. There its large-phase regret stayed at 3.6 to 3.8, and the large
+    phase's values sank.
+- **Bug: the refresh threshold compared the total loss, ranking term included.** Measured on the hold test's last
+  network with fresh targets `[measured: scratchpad loss_parts.py]`:
+
+  | Phase | Q | r | 0.2 x rank |
+  |---|---|---|---|
+  | frame | 0.003 | 0.002 | 0.114 |
+  | large | 0.016 | 0.015 | 0.151 |
+  | small | 0.020 | 0.056 | 0.115 |
+
+  - The ranking term alone is above the 0.05 threshold, so every refresh waited for the 4-update limit. Without it,
+    most updates would have ended below the threshold, as the MLP's do.
+  - In the second run that meant 17 refreshes in 60 updates instead of up to about 50.
+
+- **Maltese, one network distilled from its ladder** `[measured: python scripts/distil_whole.py --puzzle maltese
+  --res-dim 2000 --blocks 4 --minutes 240 --teacher-test (--rung-keys from 90 min on); scripts/accept_whole.py
+  --budget 250 --rung-keys; scratchpad why_fail.py]`
+  - Teacher V_T (`core/ladder_teacher.py`): the corners, gear_parity and gear_rot tables and the gear_col and ring
+    rung networks, plus the later rungs' mixed means. Student: a 2000 x 4 `WholeValue`, 42.5 M parameters, fitted
+    by regression (no bootstrapping) on walk states, the teacher's best child and 4 random children.
+  - Searched with the old duplicate rule, V_T itself solved 6 of the 16 test states, and the student 7, 8 and 5
+    after 30, 60 and 90 min, while its regret fell in every phase.
+  - Every failure timed out with the whole beam in gear_col. Duplicates were detected on the whole state, so the
+    beam filled with copies of one gear_col position that differed only in the ring's slots.
+  - Fix: `phased_beam_search(rung_keys=True)`. Two states are the same when they agree on the slots of their
+    phase and the earlier ones, and the copy with the least f is kept. The ladder's own rung search does the same.
+    On the toy it is valid but not optimal (15.8 against 12.07).
+  - The 60-min student with the fix: 16/16, 54 s per state. Each later test also solved 16/16: 397.7, 415.4,
+    408.1, 400.1 and 388.3 quarter turns at 120 to 240 min, against the ladder's 410.9.
+  - Final regret per phase: corners 0.54, gear_parity 4.28 (of a 9.7 move), gear_rot 0.10, gear_col 0.66,
+    ring 0.79.
+
+  | 100 deep scrambles | Solved | Quarter turns | Time per state |
+  |---|---|---|---|
+  | Ladder (`maltese_learned_r7`) | 100 | 406.1 | 12.2 s |
+  | One network, no tables | **100 (PASS)** | 413.2 (+7.2, SE 6.6; shorter on 49) | 53.8 s (max 173.4) |
+
+  - The extra length comes from a few outliers: 709 against 395, and 673 against 393 for the one state that took
+    173 s. The median state is slightly shorter than the ladder's.
+  - Per rung: 10.5 / 31.3 / 36.8 / 95.8 / 255.4, against the ladder's 10.5 / 27.2 / 48.8 / 88.4 / 247.4.
 
 ## Sources
 

@@ -286,6 +286,36 @@ def test_phased_search_with_the_exact_value_is_optimal(whole, exact) -> None:
             cur = q.step(cur[None], a)[0]
 
 
+def test_off_rung_penalty_costs_and_a_large_one_is_the_rung_mask(whole, exact) -> None:
+    """With every action allowed, an action outside the phase's rung costs ``penalty`` more. A penalty larger than
+    any path makes the rung mask's cost-to-go exact again, so the search with it finds the rung mask's optimum,
+    by the rungs' own actions."""
+    _, ladder, wp = whole
+    states, keys, J = exact
+    pen = WholePuzzle(ladder, mask="none", penalty=1000.0)
+    cfg = WholeConfig(res_dim=64, num_blocks=1, depths=(10, 10), mix_walks=(20, 20))
+    value = WholeValue(pen, cfg, device=DEVICE, log=_quiet)
+    base = value.tw.tq.costs.float()
+    for k, p in enumerate(pen.phases):
+        own = np.isin(p.actions, wp.phases[k].actions)
+        assert len(p.actions) == len(pen.actions)                       # every action allowed
+        want = base[torch.as_tensor(p.actions, device=base.device)] + 1000.0 * torch.as_tensor(~own, device=base.device)
+        torch.testing.assert_close(value.tw.costs[k].float(), want)
+    net = _ExactNet(value, keys, J)
+    q = wp.quotient
+    for row in np.random.default_rng(9).integers(0, len(states), 15):
+        found = phased_beam_search(value.tw, lambda x: value._values(x, net), torch.as_tensor(states[row]),
+                                   width=64, weight=1.0)
+        assert found is not None
+        acts, cost = found
+        assert q.is_goal(q.apply_word(states[row], acts)[None])[0]
+        assert cost == pytest.approx(J[row])
+        cur = states[row]
+        for a in acts:
+            assert a in set(wp.phases[int(wp.phase_of(cur)[0])].actions.tolist())
+            cur = q.step(cur[None], a)[0]
+
+
 def test_search_with_a_children_budget_respects_it_and_still_solves(whole, exact) -> None:
     _, _, wp = whole
     states, keys, J = exact
@@ -303,6 +333,32 @@ def test_search_with_a_children_budget_respects_it_and_still_solves(whole, exact
         acts, cost = found
         assert q.is_goal(q.apply_word(states[row], acts)[None])[0] and cost >= J[row] - 1e-6
         assert all(made <= width * budget for _s, _lo, _hi, made, _t in stats["per_step"])
+
+
+def test_search_with_rung_keys_still_solves_within_the_mask(whole, exact) -> None:
+    """Duplicates by the phase's own slots merge states that differ only in later rungs: the search still solves,
+    by actions of each state's own phase. It may lose optimality (later rungs' costs differ), never validity."""
+    _, _, wp = whole
+    states, keys, J = exact
+    cfg = WholeConfig(res_dim=64, num_blocks=1, depths=(10, 10), mix_walks=(20, 20))
+    value = WholeValue(wp, cfg, device=DEVICE, log=_quiet)
+    net = _ExactNet(value, keys, J)
+    q = wp.quotient
+    excess = []
+    for row in np.random.default_rng(5).integers(0, len(states), 30):
+        found = phased_beam_search(value.tw, lambda x: value._values(x, net), torch.as_tensor(states[row]),
+                                   width=64, weight=1.0, rung_keys=True)
+        assert found is not None
+        acts, cost = found
+        assert q.is_goal(q.apply_word(states[row], acts)[None])[0] and cost >= J[row] - 1e-6
+        excess.append((cost, J[row]))
+        cur = states[row]
+        for a in acts:
+            assert a in set(wp.phases[int(wp.phase_of(cur)[0])].actions.tolist())
+            cur = q.step(cur[None], a)[0]
+    cost, opt = np.asarray(excess).T
+    print(f"rung keys: mean cost {cost.mean():.2f} against the optimum {opt.mean():.2f}")
+    assert cost.mean() <= 1.5 * opt.mean()
 
 
 @pytest.mark.parametrize("kind,twin,tau", [("none", False, 0.0), ("gated", False, 0.0), ("gated", True, 0.0),

@@ -19,7 +19,8 @@ states (``core.tokens.TorchPair``).
 - Q(s,a) learns y(s,a) for the chosen actions.
 
 **Target network.** It starts at zero, so V_target = H and the first targets are the shaped potential. It is
-refreshed as in core/whole.py: when the loss falls below ``loss_thresh``, or after ``force_sync`` updates.
+refreshed as in core/whole.py: when the fit loss (Q and r, without the ranking term) falls below ``loss_thresh``,
+or after ``force_sync`` updates.
 
 Training the sampled actions gives one target pass per chosen child, independent of the phase's number of
 actions. DAVI needs one value pass per action.
@@ -70,6 +71,10 @@ class TokenQConfig:
     grad_clip: float = 1.0
     rank_weight: float = 0.0         # weight of rank_loss over each state's chosen actions; 0 = off
     rank_tau: float = 0.15           # its temperature, in units of the mean action cost of the phase
+    horizon: int = 1                 # 2: limited-horizon targets, a two-step lookahead (``TokenQ.lookahead``)
+    h_top: int = 8                   # with horizon 2: children per state, the online network's best, that get the
+                                     # valued second step ...
+    h_inner: int = 4                 # ... over this many of their own actions, the online network's best for them
     seed: int = 0
 
 
@@ -158,10 +163,57 @@ class TokenQ:
                 acts = tp.ids[k][pos]                                                       # global action ids
                 kids = tp.tq.step(par.repeat_interleave(m, 0), acts.reshape(-1))
                 y = tp.costs[k][pos] + value(kids).reshape(n, m)
+                if cfg.horizon >= 2:
+                    inner = self.lookahead(kids.reshape(n, m, -1), min(cfg.h_top, top), value)
+                    y = torch.minimum(y, tp.costs[k][pos] + inner)
                 y_v = y[:, :top].min(1).values if cfg.v_target == "min_top" else y[:, 0]
                 parts.append((par, pos, y, y_v))
             out[k] = tuple(torch.cat([p[i] for p in parts]) for i in range(4))
         return out
+
+    @torch.no_grad()
+    def lookahead(self, kids: torch.Tensor, h_top: int, value: Callable[[torch.Tensor], torch.Tensor],
+                  goal_chunk: int = 1 << 20, q_chunk: int = 1024) -> torch.Tensor:
+        """The second step of a limited-horizon target, for children (n, m, W) of n parents, best first.
+
+        Returns (n, m): the least cost-to-go of each child found one step further, or inf.
+        - Every child: c(b) of each of its own actions b (its phase's, as the mask allows) that reaches the goal.
+          Only stepping, no network, so the states two moves from the goal get exact targets.
+        - The first ``h_top`` children of each parent: also c(b) + V_target(grandchild) over the ``h_inner`` actions
+          the online network ranks best for that child. The online network picks and the target network values,
+          as a double estimator, so the least of the few values is not a least over the target's own noise.
+        A goal child gets inf: its target c(a) is already exact."""
+        tp, cfg = self.tp, self.cfg
+        n, m, W = kids.shape
+        flat = kids.reshape(n * m, W)
+        best = torch.full((n * m,), float("inf"), device=tp.device)
+        ph = tp.phase(flat)
+        valued = torch.zeros(n, m, dtype=torch.bool, device=tp.device)
+        valued[:, :h_top] = True
+        valued = valued.reshape(-1)
+        for k2 in torch.unique(ph).tolist():
+            if k2 >= tp.K:
+                continue                                          # the goal: nothing to add
+            rows = torch.nonzero(ph == k2).reshape(-1)
+            a2 = tp.ids[k2].shape[0]
+            c2 = tp.costs[k2].float()
+            step = max(1, goal_chunk // a2)
+            for s in range(0, rows.numel(), step):
+                r = rows[s:s + step]
+                g2 = tp.step_all_phase(flat[r], k2)
+                hit = tp.tq.is_goal(g2.reshape(-1, W)).reshape(r.numel(), a2)
+                inf = torch.full(hit.shape, float("inf"), device=tp.device)
+                best[r] = torch.minimum(best[r], torch.where(hit, c2[None, :].expand_as(inf), inf).min(1).values)
+            vrows = rows[valued[rows]]
+            L = min(cfg.h_inner, a2)
+            for s in range(0, vrows.numel(), q_chunk):
+                r = vrows[s:s + q_chunk]
+                q2, _ = self.online.q_values(flat[r], k2)
+                pick = torch.topk(q2, L, dim=1, largest=False).indices                    # (c, L)
+                gc = tp.tq.step(flat[r].repeat_interleave(L, 0), tp.ids[k2][pick].reshape(-1))
+                v2 = (c2[pick] + value(gc).reshape(r.numel(), L)).min(1).values
+                best[r] = torch.minimum(best[r], v2)
+        return best.reshape(n, m)
 
     # -- training --------------------------------------------------------------------------------------------
     def train(self, max_updates: int, time_limit: float | None = None, checkpoint: str | Path | None = None,
@@ -176,7 +228,7 @@ class TokenQ:
             phases = sorted(data)
             w = np.array([data[k][0].shape[0] for k in phases], dtype=float)
             self.net.train()
-            loss_sum, last = 0.0, 0.0
+            loss_sum, last, fit = 0.0, 0.0, 0.0
             for _ in range(cfg.itrs_per_update):
                 k = phases[int(np.random.choice(len(phases), p=w / w.sum()))]
                 par, pos, y, y_v = data[k]
@@ -201,19 +253,20 @@ class TokenQ:
                 torch.nn.utils.clip_grad_norm_(self.net.parameters(), cfg.grad_clip)
                 self.opt.step()
                 last = float(loss.detach())
+                fit = float((l_q + l_r).detach())            # the refresh test: the fit, without the ranking term
                 loss_sum += last
                 self.itr += 1
             self.update += 1
             self.since_sync += 1
             synced = False
-            if last < cfg.loss_thresh or self.since_sync >= cfg.force_sync:
+            if fit < cfg.loss_thresh or self.since_sync >= cfg.force_sync:
                 self.target_net.load_state_dict(self.net.state_dict())
                 self.target_is_zero = False
                 self.target_updates += 1
                 self.since_sync = 0
                 synced = True
             y_all = torch.cat([d[3] for d in data.values()])
-            row = dict(update=self.update, itr=self.itr, loss=loss_sum / cfg.itrs_per_update,
+            row = dict(update=self.update, itr=self.itr, loss=loss_sum / cfg.itrs_per_update, fit_loss=fit,
                        target_mean=float(y_all.mean()), target_max=float(y_all.max()), synced=synced,
                        target_updates=self.target_updates, seconds=time.time() - t0, data_seconds=t_data)
             self.history.append(row)

@@ -53,6 +53,8 @@ def main() -> None:
     ap.add_argument("--compare", default=None, help="the ladder's acceptance report, for a paired comparison")
     ap.add_argument("--budget", type=float, default=None,
                     help="children per beam state per step in the search (core/whole.py phased_beam_search)")
+    ap.add_argument("--rung-keys", action="store_true",
+                    help="duplicates by the phase's own slots, as the ladder's rung search (phased_beam_search)")
     ap.add_argument("--rerun", action="store_true")
     defaults = AcceptanceConfig()
     ap.add_argument("--n", type=int, default=defaults.n_states)
@@ -72,15 +74,17 @@ def main() -> None:
     wp = WholePuzzle(ladder, mask=args.mask)
     value = WholeValue.from_checkpoint(wp, args.checkpoint, log=lambda _m: None)
     value.search_budget = args.budget
+    value.search_rung_keys = args.rung_keys
     solver = WholeSolver(ladder, value)
     print(f"one network ({args.checkpoint}, update {value.update}, baseline {value.cfg.baseline}) over "
           f"{len(wp.actions)} actions in {wp.n_phases} phases, mask {args.mask}"
-          + (f", search budget {args.budget:g} children per state" if args.budget is not None else ""), flush=True)
+          + (f", search budget {args.budget:g} children per state" if args.budget is not None else "")
+          + (", duplicates by rung keys" if args.rung_keys else ""), flush=True)
 
     cfg = AcceptanceConfig(n_states=args.n, time_limit=args.time_limit, beam=args.beam, weight=args.weight,
                            fail_fast=not args.no_fail_fast)
     stem = (Path(args.checkpoint).stem + ("" if args.mask == "rung" else f"_search_{args.mask}")
-            + ("" if args.budget is None else f"_budget{args.budget:g}"))
+            + ("" if args.budget is None else f"_budget{args.budget:g}") + ("_rungkeys" if args.rung_keys else ""))
     out = Path(args.out) if args.out else Path("runs") / "acceptance" / f"{entry.name}_whole_{stem}.json"
     notation = entry.notation(ladder.alg)
     report = run_acceptance(solver, puzzle, cfg, report_path=out, notation=notation, rerun=args.rerun)

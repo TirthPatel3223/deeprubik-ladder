@@ -62,6 +62,7 @@ class Phase:
     actions: np.ndarray        # (A_k,) indices into WholePuzzle.actions allowed in this phase
     walk: np.ndarray           # (W_k,) the rung's own actions, in the rung's order
     walk_inverse: np.ndarray   # (W_k,) position in ``walk`` of each walk action's inverse on the rung, or -1
+    penalty: np.ndarray | None = None   # (A_k,) extra cost of each allowed action (the off-rung penalty), or None
 
     @property
     def n_slots(self) -> int:
@@ -82,13 +83,14 @@ class WholePuzzle:
     The mask is applied by the trainer and the search, never given to the network. Training walks always use the
     rungs' own actions, so the training states are the states the solver meets."""
 
-    def __init__(self, ladder: Ladder, mask: str = "rung") -> None:
+    def __init__(self, ladder: Ladder, mask: str = "rung", penalty: float = 0.0) -> None:
         if len(ladder.rungs) != len(ladder.specs):
             raise ValueError("build every rung of the ladder first: its actions are needed")
         if mask not in MASKS:
             raise ValueError(f"mask must be one of {MASKS}")
         self.ladder = ladder
         self.mask = mask
+        self.penalty = float(penalty)
         model = ladder.model
         words: list[tuple[int, ...]] = []
         index: dict[bytes, int] = {}
@@ -122,7 +124,10 @@ class WholePuzzle:
                 allowed = all_ids[keeps[:k].all(0)] if k else all_ids
             else:
                 allowed = all_ids
-            self.phases.append(Phase(name, a, b, allowed, ids, inv))
+            # the off-rung penalty: actions the mask allows that are not rung k's own cost ``penalty`` more, in the
+            # targets and the search alike (the reported solution lengths stay the moves' own)
+            extra = (penalty * (~np.isin(allowed, ids))).astype(np.float32) if penalty > 0 else None
+            self.phases.append(Phase(name, a, b, allowed, ids, inv, extra))
 
     @property
     def n_phases(self) -> int:
@@ -160,7 +165,9 @@ class TorchWhole:
         self.walk_inv = [torch.as_tensor(p.walk_inverse, dtype=torch.long, device=self.device) for p in wp.phases]
         self.src = [self.tq.src[i] for i in self.ids]
         self.base = [self.tq.base[i] for i in self.ids]
-        self.costs = [self.tq.costs[i] for i in self.ids]
+        self.costs = [self.tq.costs[i] if p.penalty is None
+                      else self.tq.costs[i].float() + torch.as_tensor(p.penalty, device=self.device)
+                      for i, p in zip(self.ids, wp.phases)]
         self.n_slots_per_phase = torch.tensor([p.n_slots for p in wp.phases], dtype=torch.float32, device=self.device)
 
     def unsolved(self, states: torch.Tensor) -> torch.Tensor:
@@ -251,7 +258,7 @@ def phased_beam_search(tw: TorchWhole, value_fn: ValueFn, start: torch.Tensor, w
                        deadline: float | None = None, stats: dict | None = None,
                        budget: float | None = None,
                        child_score: Callable[[torch.Tensor, int, torch.Tensor], torch.Tensor] | None = None,
-                       rerank: int = 1) -> tuple[list[int], float] | None:
+                       rerank: int = 1, rung_keys: bool = False) -> tuple[list[int], float] | None:
     """Beam search on the whole puzzle in which each state is expanded with its own phase's actions.
 
     Otherwise as core.search.beam_search: duplicates are dropped (64-bit hash), children are scored by
@@ -269,8 +276,29 @@ def phased_beam_search(tw: TorchWhole, value_fn: ValueFn, start: torch.Tensor, w
     duplicate detection and the cheaper-path rule exact), but it is valued from its parent: ``child_score`` returns
     each child's estimated cost-to-go from one pass over the parents (core/token_net.py's Q values). The pool then
     keeps the ``rerank * width`` best children by that score, and when ``rerank`` > 1 they are valued by
-    ``value_fn`` and cut to ``width``. ``rerank`` 1 is Q* search; ``value_fn`` alone is the search above."""
+    ``value_fn`` and cut to ``width``. ``rerank`` 1 is Q* search; ``value_fn`` alone is the search above.
+
+    With ``rung_keys``, two states count as the same (for duplicates and the expanded set) when they agree on the
+    slots of their phase and the phases before it, as in the ladder's search of that rung alone. Later rungs'
+    slots are ignored: with the rung mask the phase's actions cannot be chosen for them, and otherwise a beam
+    in an early phase fills up with copies of one position of that rung that differ only in later rungs."""
     tq = tw.tq
+    if rung_keys:
+        # A hash of its own over the whole-puzzle slots: a TorchPair's tq.hash reads only the visible half. In the
+        # last phase (and at the goal) the key is the state's full hash, as without rung keys.
+        S = tw.n_slots
+        stops = torch.tensor([b for _a, b in tw.ranges] + [S], device=tw.device)
+        slot = torch.arange(S, device=tw.device)
+        hv = torch.randint(1, 2**62, (S,), dtype=torch.int64,
+                           generator=torch.Generator().manual_seed(20261128)).to(tw.device)
+
+        def key(x: torch.Tensor) -> torch.Tensor:
+            ph = tw.phase(x)
+            keep = slot[None, :] < stops[ph][:, None]
+            part = (torch.where(keep, x[:, :S], torch.zeros_like(x[:, :S])).long() * hv).sum(-1)
+            return torch.where(ph >= tw.K - 1, tq.hash(x), part)
+    else:
+        key = tq.hash
     if stats is not None:
         stats.update(steps=0, first_solution_step=None, children=0, valued=0, value_seconds=0.0, per_step=[])
     dev = tw.device
@@ -281,7 +309,7 @@ def phased_beam_search(tw: TorchWhole, value_fn: ValueFn, start: torch.Tensor, w
     n_kids = torch.tensor([t.shape[0] for t in tw.ids] + [0], device=dev)     # children per state, by phase
     beam = start
     g = torch.zeros(1, device=dev)
-    visited = tq.hash(beam)                           # sorted hashes of every expanded state ...
+    visited = key(beam)                               # sorted hashes of every expanded state ...
     visited_g = g.clone()                             # ... and the cheapest cost it was expanded at
     parents: list[torch.Tensor] = []
     actions: list[torch.Tensor] = []
@@ -336,14 +364,14 @@ def phased_beam_search(tw: TorchWhole, value_fn: ValueFn, start: torch.Tensor, w
                 sc = None if sc is None else sc[keep]
                 if kids.shape[0] == 0:
                     continue
-                h = tq.hash(kids)
-                u = _cheapest_copy(h, kg)                                     # sorted by hash
+                h = key(kids)
+                u = _cheapest_copy(tq.hash(kids) if rung_keys else h, kg)     # sorted by hash (without rung keys)
                 kids, kg, par, act, h = kids[u], kg[u], par[u], act[u], h[u]
                 sc = None if sc is None else sc[u]
                 # drop states expanded before at no greater cost, and states the pool holds at no greater cost
                 pos = torch.searchsorted(visited, h).clamp_(max=visited.shape[0] - 1)
                 fresh = (visited[pos] != h) | (kg < visited_g[pos])
-                if pool is not None:
+                if pool is not None and not rung_keys:      # with rung keys, the pool merge keeps the least f
                     pos = torch.searchsorted(pool[4], h).clamp_(max=pool[4].shape[0] - 1)
                     fresh &= (pool[4][pos] != h) | (kg < pool[1][pos])
                 kids, kg, par, act, h = kids[fresh], kg[fresh], par[fresh], act[fresh], h[fresh]
@@ -361,7 +389,13 @@ def phased_beam_search(tw: TorchWhole, value_fn: ValueFn, start: torch.Tensor, w
                         stats["value_seconds"] += time.time() - t_val
                         stats["valued"] += kids.shape[0]
                 cand = (kids, kg, par, act, h, f)
-                if pool is not None:
+                if rung_keys:
+                    # one copy per rung key: the one valued best, since its later rungs' slots differ
+                    if pool is not None:
+                        cand = tuple(torch.cat([a, b]) for a, b in zip(pool, cand))
+                    u = _cheapest_copy(cand[4], cand[5])
+                    cand = tuple(x[u] for x in cand)
+                elif pool is not None:
                     cand = tuple(torch.cat([a, b]) for a, b in zip(pool, cand))
                     u = _cheapest_copy(cand[4], cand[1])
                     cand = tuple(x[u] for x in cand)
@@ -609,6 +643,7 @@ class WholeValue:
         self.history: list[dict] = []
         self._fused: dict[int, tuple] = {}             # id(network) -> (version, fused inference copy or None)
         self.search_budget: float | None = None         # children per beam state per step (phased_beam_search)
+        self.search_rung_keys = False                    # duplicates by the phase's own slots (phased_beam_search)
         self.fingerprint = wp.fingerprint()
         self.sampler = PhaseSampler(self.tw, self.cfg, self.log)
         if not self.cfg.depths or not self.cfg.mix_walks:
@@ -825,7 +860,8 @@ class WholeValue:
         schedule = schedule or SearchSchedule.standard(width, weight)
         for w, wt in schedule.attempts:
             found = phased_beam_search(self.tw, self.value, start, width=w, max_steps=self.max_steps(), weight=wt,
-                                       deadline=deadline, budget=self.search_budget if budget is None else budget)
+                                       deadline=deadline, budget=self.search_budget if budget is None else budget,
+                                       rung_keys=self.search_rung_keys)
             if found is not None:
                 return found
         return None

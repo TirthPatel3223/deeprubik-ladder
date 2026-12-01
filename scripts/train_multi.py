@@ -77,6 +77,11 @@ def main() -> None:
     ap.add_argument("--heads", type=int, default=8)
     ap.add_argument("--d-effect", type=int, default=32)
     ap.add_argument("--hidden", type=int, default=128)
+    ap.add_argument("--home", action="store_true", help="also give the network the home distances (core/tokens.py)")
+    ap.add_argument("--generators", action="store_true", help="group 2: generator tokens in the encoder (core/token_net.py)")
+    ap.add_argument("--dec-layers", type=int, default=0, help="group 3: action-token decoder blocks (0 = the MLP advantage head)")
+    ap.add_argument("--d-dec", type=int, default=96, help="width of the action tokens")
+    ap.add_argument("--dec-heads", type=int, default=4)
     ap.add_argument("--states", type=int, default=32768)
     ap.add_argument("--itrs", type=int, default=64)
     ap.add_argument("--lr", type=float, default=3e-4)
@@ -109,7 +114,10 @@ def main() -> None:
         log(f"  {t.name:30s} {t.family:20s} {t.tp.D:4d} tokens, {len(t.tp.wp.actions):4d} actions, phases "
             f"{[int(i.shape[0]) for i in t.tp.ids]}, potential {t.baseline.kind}, weight {t.weight:.2f}")
 
-    net_cfg = TokenNetConfig(d=args.d, layers=args.layers, heads=args.heads, d_effect=args.d_effect, hidden=args.hidden)
+    net_cfg = TokenNetConfig(d=args.d, layers=args.layers, heads=args.heads, d_effect=args.d_effect,
+                             hidden=args.hidden, home=args.home,
+                             generators=args.generators, dec_layers=args.dec_layers, d_dec=args.d_dec,
+                             dec_heads=args.dec_heads)
     net = TokenNet(net_cfg).to(dev)
     qcfg = TokenQConfig(states_per_update=args.states, itrs_per_update=args.itrs, lr=args.lr)
     trainer = MultiTokenQ(net, tasks, qcfg, log=log)

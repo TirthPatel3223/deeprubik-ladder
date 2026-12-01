@@ -54,12 +54,13 @@ class Task:
 
 
 def make_task(name: str, family: str, ladder: Ladder, frames: np.ndarray | None, empty: int | None, device: str,
-              rung_costs: tuple[float, ...] | None = None, log: Callable[[str], None] = lambda _m: None) -> Task:
+              rung_costs: tuple[float, ...] | None = None, log: Callable[[str], None] = lambda _m: None,
+              axes: dict | None = None) -> Task:
     """A task from a built ladder. With ``rung_costs`` the potential is ``gated``. Without them it is too, when every
     rung is an exact table: each counts its table's mean distance. Otherwise there is no shaping, which is only a
     head start."""
     wp = WholePuzzle(ladder, mask="rung")
-    spec = build_token_spec(wp, frames, empty, name=name)
+    spec = build_token_spec(wp, frames, empty, name=name, axes=axes)
     tp = TorchPair(wp, spec, device)
     if rung_costs is None:
         means = [r.info.get("mean_cost") for r in ladder.rungs]
@@ -78,6 +79,7 @@ def corpus_task(geometry_file: str | Path, ladder_dir: str | Path, family: str, 
                 log: Callable[[str], None] = lambda _m: None) -> Task:
     """A corpus puzzle whose ladder ``scripts/auto.py --stop-after build`` has built in ``ladder_dir``."""
     from core.geometry import compile_geometry, load_geometry
+    from core.tokens import geometry_axes
 
     compiled = compile_geometry(load_geometry(geometry_file))
     model = build_point_model(compiled.puzzle)
@@ -85,21 +87,22 @@ def corpus_task(geometry_file: str | Path, ladder_dir: str | Path, family: str, 
     saved = json.loads((Path(ladder_dir) / "ladder.json").read_text())
     ladder = Ladder(model, structure, specs_from_json(saved["specs"]), mitm_radius=saved.get("radius", radius),
                     log=lambda _m: None).build(cache_dir=Path(ladder_dir) / "rungs")
-    return make_task(compiled.geometry.name, family, ladder, compiled.frames, compiled.empty, device, log=log)
+    return make_task(compiled.geometry.name, family, ladder, compiled.frames, compiled.empty, device, log=log,
+                     axes=geometry_axes(compiled.geometry))
 
 
 def registered_task(name: str, ladder_name: str, device: str, radius: int = 7, rung_costs=None,
                     log: Callable[[str], None] = lambda _m: None) -> Task:
     """A registered puzzle (puzzles/registry.py) with one of its hand-written ladders."""
-    from core.tokens import frames_for
+    from core.tokens import geometry_for
     from puzzles.registry import get_puzzle
 
     entry = get_puzzle(name)
     model = build_point_model(entry.build())
     ladder = Ladder(model, analyse(model), entry.ladders()[ladder_name], mitm_radius=radius,
                     log=lambda _m: None).build(cache_dir=entry.cache_dir(ladder_name, radius))
-    frames, empty = frames_for(name)
-    return make_task(name, name, ladder, frames, empty, device, rung_costs=rung_costs, log=log)
+    frames, empty, axes = geometry_for(name)
+    return make_task(name, name, ladder, frames, empty, device, rung_costs=rung_costs, log=log, axes=axes)
 
 
 def size_weights(tasks: list[Task], temperature: float) -> None:
