@@ -73,6 +73,12 @@ class AutoTrainConfig:
     min_updates_per_repair: int = 30    # ... and at least this many updates since the last one
     plateau_tests: int = 3              # phase B: tests without a gain before stopping
     plateau_gain: float = 0.01
+    # ... and the values must have stopped rising too. Calibration = the network's mean value on the test states /
+    # the mean cost of the solutions found from them. Converged rungs reach 0.8-0.98; the 5x5x5's 2^119 edge rung
+    # stayed at 0.28 (values compressed: a beam of 4,096 still solved, a student distilled from it could not rank).
+    calib_gain: float = 0.02            # phase B also needs: no rise above this in the last plateau_tests tests
+    calib_warn: float = 0.5             # a rung that ends below this is reported as having compressed values
+    keep_within: float = 0.02           # the network kept: the latest within this share of the best mean cost
     max_minutes: float = 120.0          # per rung
     # walk length
     walk_factor: float = 3.5
@@ -84,10 +90,15 @@ class AutoTrainConfig:
     action_growth: int = 2
     max_action_repairs: int = 1
     wider_res_dim: int = 2000
-    max_width_repairs: int = 1
+    max_width_repairs: int = 2
     # network and training data
     res_dim: int = 1000
     num_blocks: int = 4
+    # Network size by the rung's size (docs/universal_network.md, multi-puzzle test): (log2 cosets up to, width,
+    # residual blocks). A new rung starts at its class; a width repair steps up one class, then to wider_res_dim.
+    # Before this every rung network was 1000 x 4 (7-9 M parameters) whatever the rung. sizing=False keeps that.
+    sizing: bool = True
+    size_classes: tuple = ((33.3, 256, 2), (83.1, 512, 3), (float("inf"), 1000, 4))
     batch_size: int = 8192
     states_per_update: int = 200_000
     itrs_per_update: int = 100
@@ -199,6 +210,59 @@ def _plateaued(tests: list[dict], k: int, gain: float, target: float) -> bool:
     return min(full[-k:]) > min(full[:-k]) * (1 - gain)
 
 
+def calibration(t: dict) -> float | None:
+    """The network's mean value on the test states over the mean cost of the solutions found: how far its values
+    have propagated (about 1 when they match the costs the search achieves)."""
+    if t.get("mean_value") is None or not t.get("mean_cost"):
+        return None
+    return float(t["mean_value"]) / float(t["mean_cost"])
+
+
+def _values_settled(tests: list[dict], k: int, gain: float, target: float) -> bool:
+    """Among tests that solved everything, the last k did not raise the best calibration by more than ``gain``:
+    the values have stopped propagating, so more training of this network will not lift them."""
+    cal = [calibration(t) for t in tests if _full(t, target)]
+    cal = [c for c in cal if c is not None]
+    if len(cal) <= k:
+        return False
+    return max(cal[-k:]) <= max(cal[:-k]) + gain
+
+
+def rung_bits(ladder: Ladder, rung) -> float | None:
+    """log2 of the rung's coset count, estimated as the designer estimates it (core.discover.estimated_bits): the
+    order of the group its actions generate on its pieces over the goal's arrangements. The group order is measured
+    here when the rung was loaded from its cache without it (Schreier-Sims, seconds to a minute)."""
+    from core.discover import estimated_bits, orbit_links
+    from core.ladder import _group_order, _restricted_perms
+
+    if getattr(rung.spec, "bits", None) is not None:
+        return float(rung.spec.bits)                 # exact, from the design (a subgroup rung)
+    actions = rung.actions
+    if actions.group_order is None:
+        actions.group_order = _group_order(_restricted_perms(ladder.model, rung.features, actions.tables))
+    return estimated_bits(rung.features, actions, orbit_links(ladder.model, ladder.structure))
+
+
+def size_class(bits: float | None, cfg: AutoTrainConfig) -> tuple[int, int]:
+    """(width, residual blocks) for a rung of 2^bits cosets; the largest class when the size is unknown."""
+    if not cfg.sizing:
+        return cfg.res_dim, cfg.num_blocks
+    for top, width, blocks in cfg.size_classes:
+        if bits is not None and bits <= top:
+            return int(width), int(blocks)
+    _top, width, blocks = cfg.size_classes[-1]
+    return int(width), int(blocks)
+
+
+def next_size(width: int, blocks: int, cfg: AutoTrainConfig) -> tuple[int, int]:
+    """The width repair's next size: the next larger class, then ``wider_res_dim`` at the largest class's depth."""
+    sizes = [(int(w), int(b)) for _t, w, b in cfg.size_classes] if cfg.sizing else []
+    for w, b in sizes:
+        if w * w * b > width * width * blocks:
+            return w, b
+    return cfg.wider_res_dim, max(blocks, cfg.num_blocks)
+
+
 def _warm_start(old: RungValue, quotient, device: str) -> RungValue:
     """A value network for a new action set that starts from ``old``'s weights (its input, the rung's feature
     vector, does not depend on the actions). The output scale is kept, so the values keep their meaning."""
@@ -285,13 +349,19 @@ def autotrain_rung(ladder: Ladder, index: int, cache_dir: str | Path, cfg: AutoT
         log(f"rung {index} [{rung.spec.name}]: {q.n_slots} slots x {q.n_classes} classes, {q.n_actions} actions; "
             f"walks mix in {mix} actions (slots at goal: {mixed_match:.3f} mixed, {test_match:.3f} on solver states) "
             f"-> walks of up to {walk} actions; tests allow {time_per_test_state(cfg, q.n_actions):.0f} s per state")
+        bits = rung_bits(ladder, rung) if cfg.sizing and value is None else None
+        width, blocks = size_class(bits, cfg) if value is None else (value.cfg.res_dim, value.cfg.num_blocks)
+        if cfg.sizing and value is None:
+            log(f"  network: {width} x {blocks} for ~2^{bits if bits is None else round(bits, 1)} cosets "
+                f"(size classes {cfg.size_classes})")
         record = {"fingerprint": fp, "rung": rung.spec.name, "status": "running", "phase": "A", "mixing_length": mix,
-                  "walk_max": walk, "res_dim": cfg.res_dim, "actions": q.n_actions, "repairs": [], "tests": [],
-                  "minutes": 0.0, "config": asdict(cfg)}
+                  "walk_max": walk, "res_dim": width, "num_blocks": blocks, "bits": bits, "actions": q.n_actions,
+                  "repairs": [], "tests": [], "minutes": 0.0, "config": asdict(cfg)}
         if value is not None:
             log(f"  continuing from the existing network ({value.update} updates)")
     if value is None:
-        value = RungValue(q, DaviConfig(res_dim=record["res_dim"], num_blocks=cfg.num_blocks, batch_size=cfg.batch_size,
+        value = RungValue(q, DaviConfig(res_dim=record["res_dim"], num_blocks=record.get("num_blocks", cfg.num_blocks),
+                                        batch_size=cfg.batch_size,
                                         states_per_update=cfg.states_per_update, itrs_per_update=cfg.itrs_per_update,
                                         walk_max=record["walk_max"], lr=cfg.lr, loss_thresh=cfg.loss_thresh,
                                         force_sync=cfg.force_sync), device)
@@ -328,12 +398,20 @@ def autotrain_rung(ladder: Ladder, index: int, cache_dir: str | Path, cfg: AutoT
                "loss": hist.get("loss"), "target_mean": hist.get("target_mean"), **ev}
         record["tests"].append(row)
         cost = "-" if ev["mean_cost"] is None else f"{ev['mean_cost']:.1f}"
+        cal = calibration(ev)
         log(f"  update {value.update:4d} ({record['minutes']:5.1f} min): solved {100 * ev['solved']:5.1f}% of "
             f"{ev['tested']} test states, mean cost {cost}, {ev['seconds_per_state']:.1f} s each; "
-            f"loss {row['loss'] if row['loss'] is None else round(row['loss'], 4)}, walks {value.cfg.walk_max}")
-        if _full(ev, cfg.target) and ev["mean_cost"] < record.get("best", {}).get("mean_cost", math.inf):
-            value.save(best_file)               # the network to keep if later ones are not better
-            record["best"] = {"update": value.update, "mean_cost": ev["mean_cost"], "test_index": len(record["tests"]) - 1}
+            f"loss {row['loss'] if row['loss'] is None else round(row['loss'], 4)}, walks {value.cfg.walk_max}"
+            + ("" if cal is None else f"; values/cost {cal:.2f}"))
+        if _full(ev, cfg.target):
+            # the network to keep: the latest within keep_within of the best mean cost seen, so a later network whose
+            # values have propagated further wins over an earlier one that only matches it within the test's noise
+            seen = min(record.get("best_cost_seen", math.inf), ev["mean_cost"])
+            record["best_cost_seen"] = seen
+            if ev["mean_cost"] <= seen * (1 + cfg.keep_within):
+                value.save(best_file)
+                record["best"] = {"update": value.update, "mean_cost": ev["mean_cost"],
+                                  "test_index": len(record["tests"]) - 1}
 
         if record["phase"] == "A":
             if _full(ev, cfg.target):
@@ -347,7 +425,7 @@ def autotrain_rung(ladder: Ladder, index: int, cache_dir: str | Path, cfg: AutoT
                     record["repairs"].append({"kind": "walk", "update": value.update, "from": value.cfg.walk_max, "to": walk})
                     log(f"  repair: no progress in {cfg.stall_tests} tests; walks {value.cfg.walk_max} -> {walk}")
                     value.cfg.walk_max = record["walk_max"] = walk
-                elif done["actions"] < cfg.max_action_repairs:
+                elif done["actions"] < cfg.max_action_repairs and rung.spec.action_words is None:
                     spec = rung.spec
                     new_spec = replace(spec, max_actions=spec.max_actions * cfg.action_growth,
                                        max_bridges=spec.max_bridges * cfg.action_growth)
@@ -368,10 +446,12 @@ def autotrain_rung(ladder: Ladder, index: int, cache_dir: str | Path, cfg: AutoT
                     record["fingerprint"], record["actions"] = fp, q.n_actions
                     record.pop("best", None)            # saved for the old action set
                 elif done["width"] < cfg.max_width_repairs:
-                    log(f"  repair: no progress; a new, wider network ({cfg.wider_res_dim} units)")
-                    record["repairs"].append({"kind": "width", "update": value.update, "res_dim": cfg.wider_res_dim})
-                    record["res_dim"] = cfg.wider_res_dim
-                    value = RungValue(q, replace(value.cfg, res_dim=cfg.wider_res_dim), device)
+                    width, blocks = next_size(value.cfg.res_dim, value.cfg.num_blocks, cfg)
+                    log(f"  repair: no progress; a new, larger network ({width} x {blocks})")
+                    record["repairs"].append({"kind": "width", "update": value.update, "res_dim": width,
+                                              "num_blocks": blocks})
+                    record["res_dim"], record["num_blocks"] = width, blocks
+                    value = RungValue(q, replace(value.cfg, res_dim=width, num_blocks=blocks), device)
                     value.fingerprint = fp
                     record.pop("best", None)            # saved for the narrower network
                 else:
@@ -382,9 +462,11 @@ def autotrain_rung(ladder: Ladder, index: int, cache_dir: str | Path, cfg: AutoT
                 last_repair_update = value.update
                 repair_mark = len(record["tests"])
                 record["repairs"][-1].update(test_index=repair_mark, restart_update=last_repair_update)
-        elif _plateaued(record["tests"], cfg.plateau_tests, cfg.plateau_gain, cfg.target):
+        elif (_plateaued(record["tests"], cfg.plateau_tests, cfg.plateau_gain, cfg.target)
+              and _values_settled(record["tests"], cfg.plateau_tests, cfg.calib_gain, cfg.target)):
             record["status"] = "done"
-            log(f"  done: mean cost has not dropped by {100 * cfg.plateau_gain:g}% in {cfg.plateau_tests} tests")
+            log(f"  done: mean cost has not dropped by {100 * cfg.plateau_gain:g}% and values/cost has not risen by "
+                f"{cfg.calib_gain:g} in {cfg.plateau_tests} tests")
             break
         save()
 
@@ -407,5 +489,12 @@ def autotrain_rung(ladder: Ladder, index: int, cache_dir: str | Path, cfg: AutoT
     log(f"  solved {100 * fin['solved']:.1f}%, mean cost "
         f"{'-' if fin['mean_cost'] is None else round(fin['mean_cost'], 1)}, {fin['seconds_per_state']:.1f} s each")
     record["updates"] = value.update
+    kept = record["tests"][record["best"]["test_index"]] if record.get("best") else None
+    record["calibration"] = calibration(kept) if kept else calibration(fin)
+    if record["calibration"] is not None:
+        weak = record["calibration"] < cfg.calib_warn
+        log(f"  values/cost of the kept network {record['calibration']:.2f}"
+            + (f": below {cfg.calib_warn:g}, its values are compressed (a student distilled from them may not rank "
+               "sibling moves)" if weak else ""))
     save()
     return ladder, record

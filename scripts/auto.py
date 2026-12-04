@@ -30,16 +30,27 @@ from puzzles.registry import add_puzzle_arguments, entry_from_args  # noqa: E402
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     add_puzzle_arguments(ap)
-    ap.add_argument("--ladder", default="auto", help="'auto' (designed from the move tables) or a registered ladder")
+    ap.add_argument("--ladder", default="auto",
+                    help="'auto' (designed from the move tables), 'subgroup' (rule 6: a chain of move-restricted "
+                         "subgroups, core/subgroup_chain.py) or a registered ladder")
+    ap.add_argument("--subgroup-basis", choices=("moves", "slices"), default="moves",
+                    help="rule 6: the lattice's generators (default: the primitive moves)")
     ap.add_argument("--out", default=None, help="output directory (default data/auto/<puzzle>/<ladder>_r<radius>)")
     ap.add_argument("--radius", type=int, default=7, help="meet-in-the-middle radius of the build")
     ap.add_argument("--propose-radius", type=int, default=6, help="meet-in-the-middle radius of the ladder design")
+    ap.add_argument("--max-single-move-bits", type=float, default=None,
+                    help="design rule 5: largest learned rung solved with single moves, in log2 cosets (default: no cap)")
+    ap.add_argument("--max-macro-rung-bits", type=float, default=None,
+                    help="design rule 5: largest learned rung solved with macros, in log2 cosets (default: no cap)")
+    ap.add_argument("--max-rung-mixing", type=int, default=None,
+                    help="design rule 5: most random actions a learned rung's walks may need to mix (default: no cap)")
     t, a = AutoTrainConfig(), AcceptanceConfig()
     ap.add_argument("--rung-minutes", type=float, default=t.max_minutes, help="training cap per learned rung")
     ap.add_argument("--round-minutes", type=float, default=t.round_minutes, help="training between two tests")
     ap.add_argument("--test-states", type=int, default=t.test_states, help="test states per learned rung")
     ap.add_argument("--repair-rounds", type=int, default=AutoConfig.repair_rounds)
     ap.add_argument("--accept-n", type=int, default=a.n_states)
+    ap.add_argument("--accept-seed", type=int, default=a.seed, help="seed of the acceptance scrambles")
     ap.add_argument("--accept-time-limit", type=float, default=a.time_limit,
                     help="seconds per acceptance state (default: 60 s scaled by the puzzle's size)")
     ap.add_argument("--accept-extended-time-limit", type=float, default=a.extended_time_limit,
@@ -49,11 +60,13 @@ def main() -> None:
     args = ap.parse_args()
 
     entry = entry_from_args(args, default="maltese")
-    cfg = AutoConfig(ladder=args.ladder, radius=args.radius, propose_radius=args.propose_radius,
+    cfg = AutoConfig(ladder=args.ladder, subgroup_basis=args.subgroup_basis, radius=args.radius, propose_radius=args.propose_radius,
+                     max_single_move_bits=args.max_single_move_bits, max_macro_rung_bits=args.max_macro_rung_bits,
+                     max_rung_mixing=args.max_rung_mixing,
                      repair_rounds=args.repair_rounds, stop_after=args.stop_after,
                      train=replace(t, max_minutes=args.rung_minutes, round_minutes=args.round_minutes,
                                    test_states=args.test_states),
-                     accept=replace(a, n_states=args.accept_n, time_limit=args.accept_time_limit,
+                     accept=replace(a, n_states=args.accept_n, seed=args.accept_seed, time_limit=args.accept_time_limit,
                                     extended_time_limit=args.accept_extended_time_limit))
     summary = run_auto(entry, args.out, cfg)
     sys.exit(0 if summary.get("verdict") in ("PASS", "PASS_SLOW", "BUILT") else 1)

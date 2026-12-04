@@ -83,7 +83,8 @@ class RungValue:
                             scale=self.scale).to(self.device)
         self.target = copy.deepcopy(self.net).eval()
         self.target_is_zero = True       # as in DeepXube: the target returns 0 until its first update
-        self.opt = torch.optim.Adam(self.net.parameters(), lr=self.cfg.lr)
+        # fused: one kernel per step for all parameters (1.15-1.5x faster training steps on the GPU)
+        self.opt = torch.optim.Adam(self.net.parameters(), lr=self.cfg.lr, fused=self.device.type == "cuda")
         self.itr = 0
         self.update = 0
         self.target_updates = 0
@@ -158,7 +159,9 @@ class RungValue:
             t_data = time.time() - t0
 
             self.net.train()
-            loss_sum, n_states = 0.0, states.shape[0]
+            # the loss is summed on the GPU and read once per update: reading it every iteration makes the CPU wait
+            # for the GPU 100 times per update, which leaves a small network's GPU idle most of the time
+            loss_sum, n_states = torch.zeros((), device=self.device), states.shape[0]
             for _ in range(cfg.itrs_per_update):
                 idx = torch.randint(0, n_states, (cfg.batch_size,), device=self.device)
                 for group in self.opt.param_groups:
@@ -169,9 +172,9 @@ class RungValue:
                 self.opt.zero_grad(set_to_none=True)
                 loss.backward()
                 self.opt.step()
-                loss_sum += float(loss.detach())
+                loss_sum += loss.detach()
                 self.itr += 1
-            loss_mean = loss_sum / cfg.itrs_per_update
+            loss_mean = float(loss_sum) / cfg.itrs_per_update
             last_loss = float(loss.detach())
 
             self.update += 1

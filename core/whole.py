@@ -91,6 +91,9 @@ class WholePuzzle:
         self.ladder = ladder
         self.mask = mask
         self.penalty = float(penalty)
+        # moves legal only in some states (core/legality.py, e.g. a tile puzzle's slides): set by the puzzle's builder
+        # after construction; None means every action is always legal
+        self.legality = None
         model = ladder.model
         words: list[tuple[int, ...]] = []
         index: dict[bytes, int] = {}
@@ -169,6 +172,21 @@ class TorchWhole:
                       else self.tq.costs[i].float() + torch.as_tensor(p.penalty, device=self.device)
                       for i, p in zip(self.ids, wp.phases)]
         self.n_slots_per_phase = torch.tensor([p.n_slots for p in wp.phases], dtype=torch.float32, device=self.device)
+        leg = getattr(wp, "legality", None)
+        if leg is not None:
+            from core.legality import TorchLegality
+
+            self.legality = TorchLegality(leg, self.device)
+        else:
+            self.legality = None
+
+    def legal_all_phase(self, states: torch.Tensor, k: int) -> torch.Tensor | None:
+        """(n, A_k) bool: which of phase k's actions are legal in each state; None when every action always is."""
+        return None if self.legality is None else self.legality.legal(states, self.ids[k])
+
+    def legal_walk(self, states: torch.Tensor, k: int) -> torch.Tensor | None:
+        """(n, W_k) bool: the same for rung k's own (walk) actions."""
+        return None if self.legality is None else self.legality.legal(states, self.walk_ids[k])
 
     def unsolved(self, states: torch.Tensor) -> torch.Tensor:
         """(N, K) number of each rung's slots that are off their goal value."""
@@ -242,6 +260,27 @@ class TorchBaseline:
 
 # -- search -------------------------------------------------------------------------------------------------
 
+def _best_first(f: torch.Tensor, phase: torch.Tensor | None, reserve: int = 0) -> torch.Tensor:
+    """Indices of f in the order a beam keeps them (phased_beam_search): least f first. With ``phase`` and no
+    ``reserve``, the most advanced phase first and least f within a phase (``phase_first``). With ``phase`` and
+    ``reserve`` r, the r best states of the most advanced phase first, then the rest by least f."""
+    order = torch.argsort(f)
+    if phase is None:
+        return order
+    if reserve <= 0:
+        return order[torch.argsort(phase[order], descending=True, stable=True)]
+    top = phase[order] == phase.max()
+    ahead = torch.zeros_like(top)
+    ahead[torch.nonzero(top).reshape(-1)[:reserve]] = True       # the reserve: best of the most advanced phase
+    return torch.cat([order[ahead], order[~ahead]])
+
+
+def _reserve(phase_first: bool | float, width: int) -> int:
+    """``phase_first`` True: strict phase order (0). A fraction: that share of the beam reserved for the most
+    advanced phase."""
+    return 0 if phase_first is True else max(1, int(round(float(phase_first) * width)))
+
+
 def _cheapest_copy(h: torch.Tensor, g: torch.Tensor) -> torch.Tensor:
     """Indices of one copy per distinct hash, the one with the least g, in increasing hash order."""
     o = torch.argsort(g, stable=True)
@@ -258,7 +297,8 @@ def phased_beam_search(tw: TorchWhole, value_fn: ValueFn, start: torch.Tensor, w
                        deadline: float | None = None, stats: dict | None = None,
                        budget: float | None = None,
                        child_score: Callable[[torch.Tensor, int, torch.Tensor], torch.Tensor] | None = None,
-                       rerank: int = 1, rung_keys: bool = False) -> tuple[list[int], float] | None:
+                       rerank: int = 1, rung_keys: bool = False,
+                       phase_first: bool | float = 0.125) -> tuple[list[int], float] | None:
     """Beam search on the whole puzzle in which each state is expanded with its own phase's actions.
 
     Otherwise as core.search.beam_search: duplicates are dropped (64-bit hash), children are scored by
@@ -281,7 +321,21 @@ def phased_beam_search(tw: TorchWhole, value_fn: ValueFn, start: torch.Tensor, w
     With ``rung_keys``, two states count as the same (for duplicates and the expanded set) when they agree on the
     slots of their phase and the phases before it, as in the ladder's search of that rung alone. Later rungs'
     slots are ignored: with the rung mask the phase's actions cannot be chosen for them, and otherwise a beam
-    in an early phase fills up with copies of one position of that rung that differ only in later rungs."""
+    in an early phase fills up with copies of one position of that rung that differ only in later rungs.
+
+    ``phase_first`` keeps states that have just finished a rung from being dropped for good (2026-12-01). Ranked by f
+    alone, a state that has just finished rung k carries h_{k+1} plus the later rungs' means, while the nearly
+    finished states of rung k carry h_k plus rung k+1's mean; h_{k+1} of the state actually reached is above that mean
+    about half the time, and then every such state is cut. On the 5x5x5 (rung 2's network: 84 to 111 around a mean of
+    97.3) the teacher's own search failed 4 of 16 states that way at beam 1,024, circling in rung 1 for all its steps,
+    while rung 1's network alone solved all of them.
+    - A fraction (the default 0.125): that share of the beam is reserved for the best states (least f) of the most
+      advanced phase in the pool, and the rest is kept by f as before. Measured: the 5x5x5 teacher 16/16 at beam
+      1,024 (was 12/16), the Tangram Extreme teacher unchanged (16/16, 87.94 steps), and with the exact value on the
+      toy ladder still optimal on 30/30 states (tests/test_whole.py).
+    - True: the most advanced phase first, then f (the ladder solver's order). Also 16/16 on the 5x5x5, but with the
+      exact value optimal on only 8 of 30 toy states (4.8 moves longer on a mean of 12.3).
+    - False: by f alone (the search before 2026-12-01)."""
     tq = tw.tq
     if rung_keys:
         # A hash of its own over the whole-puzzle slots: a TorchPair's tq.hash reads only the visible half. In the
@@ -338,6 +392,9 @@ def phased_beam_search(tw: TorchWhole, value_fn: ValueFn, start: torch.Tensor, w
                 kids = tw.step_all_phase(beam[r], k).reshape(r.shape[0] * n_act, -1)
                 made += kids.shape[0]
                 kg = (g[r][:, None] + tw.costs[k][None, :]).reshape(-1)
+                legal = tw.legal_all_phase(beam[r], k) if hasattr(tw, "legal_all_phase") else None
+                if legal is not None:                     # an illegal child costs infinitely much: never kept
+                    kg = torch.where(legal.reshape(-1), kg, torch.full_like(kg, float("inf")))
                 par = r.repeat_interleave(n_act)
                 act = tw.ids[k].repeat(r.shape[0])
                 sc = None
@@ -351,6 +408,8 @@ def phased_beam_search(tw: TorchWhole, value_fn: ValueFn, start: torch.Tensor, w
                         stats["value_seconds"] += time.time() - t_val
                         stats["valued"] += r.shape[0]
                 solved = tq.is_goal(kids)
+                if legal is not None:
+                    solved &= legal.reshape(-1)
                 if solved.any():
                     cand = torch.where(solved, kg, torch.full_like(kg, float("inf")))
                     i = int(torch.argmin(cand))
@@ -401,7 +460,7 @@ def phased_beam_search(tw: TorchWhole, value_fn: ValueFn, start: torch.Tensor, w
                     cand = tuple(x[u] for x in cand)
                 cap = width * max(1, rerank) if child_score is not None else width
                 if cand[0].shape[0] > cap:
-                    top = torch.topk(cand[5], cap, largest=False).indices
+                    top = _best_first(cand[5], tw.phase(cand[0]) if phase_first else None, _reserve(phase_first, cap))[:cap]
                     top = top[torch.argsort(cand[4][top])]                    # back in hash order
                     cand = tuple(x[top] for x in cand)
                 pool = cand
@@ -414,11 +473,11 @@ def phased_beam_search(tw: TorchWhole, value_fn: ValueFn, start: torch.Tensor, w
         if child_score is not None and rerank > 1 and pool[0].shape[0] > width:
             v = value_fn(pool[0]).reshape(-1)                                # value the Q-ranked candidates
             f = weight * pool[1] + v
-            top = torch.topk(f, width, largest=False).indices
+            top = _best_first(f, tw.phase(pool[0]) if phase_first else None, _reserve(phase_first, width))[:width]
             top = top[torch.argsort(pool[4][top])]
             pool = tuple(x[top] for x in pool[:5]) + (f[top],)
         if budget is not None:
-            order = torch.argsort(pool[5])
+            order = _best_first(pool[5], tw.phase(pool[0]) if phase_first else None, _reserve(phase_first, width))
             keep = order[torch.cumsum(n_kids[tw.phase(pool[0][order])], 0) <= width * budget]
             pool = tuple(x[keep if keep.numel() else order[:1]] for x in pool)
         beam, g, par, act, bh = pool[0], pool[1], pool[2], pool[3], pool[4]
@@ -518,17 +577,33 @@ class PhaseSampler:
         self.log = log
         self.device = tw.device
 
+    def _pick(self, states: torch.Tensor, k: int, last: torch.Tensor) -> torch.Tensor:
+        """A random action of rung k for each state (a position in ``walk_ids[k]``), never the undo of ``last``. With a
+        legality rule (core/legality.py), uniformly among the legal ones (the undo only if nothing else is legal)."""
+        tw = self.tw
+        n = states.shape[0]
+        n_act = tw.walk_ids[k].shape[0]
+        legal = tw.legal_walk(states, k) if hasattr(tw, "legal_walk") else None
+        if legal is None:
+            pos = torch.randint(0, n_act, (n,), device=self.device)
+            undo = (last >= 0) & (pos == tw.walk_inv[k][last.clamp(min=0)])
+            return torch.where(undo, (pos + 1) % n_act, pos)
+        w = legal.float()
+        inv = tw.walk_inv[k][last.clamp(min=0)]
+        rows = torch.nonzero((last >= 0) & (inv >= 0)).reshape(-1)
+        no_undo = w.clone()
+        no_undo[rows, inv[rows]] = 0.0
+        w = torch.where(no_undo.sum(1, keepdim=True) > 0, no_undo, w)
+        return torch.multinomial(w, 1).reshape(-1)
+
     @torch.no_grad()
     def walk(self, states: torch.Tensor, k: int, lengths: torch.Tensor) -> torch.Tensor:
         """Random walks with rung k's own actions, ``lengths[i]`` actions for state i, never undoing the last one."""
         tw = self.tw
         n = states.shape[0]
-        n_act = tw.walk_ids[k].shape[0]
         last = torch.full((n,), -1, dtype=torch.long, device=self.device)
         for t in range(int(lengths.max()) if n else 0):
-            pos = torch.randint(0, n_act, (n,), device=self.device)
-            undo = (last >= 0) & (pos == tw.walk_inv[k][last.clamp(min=0)])
-            pos = torch.where(undo, (pos + 1) % n_act, pos)
+            pos = self._pick(states, k, last)
             active = t < lengths
             nxt = tw.tq.step(states, tw.walk_ids[k][pos])
             states = torch.where(active[:, None], nxt, states)
@@ -562,13 +637,10 @@ class PhaseSampler:
         tw = self.tw
         states = tw.tq.goal_batch(n_walks)
         goal = tw.tq.goal[lo:hi]
-        n_act = tw.walk_ids[k].shape[0]
         last = torch.full((n_walks,), -1, dtype=torch.long, device=self.device)
         out = np.empty(max_len)
         for t in range(max_len):
-            pos = torch.randint(0, n_act, (n_walks,), device=self.device)
-            undo = (last >= 0) & (pos == tw.walk_inv[k][last.clamp(min=0)])
-            pos = torch.where(undo, (pos + 1) % n_act, pos)
+            pos = self._pick(states, k, last)
             states = tw.tq.step(states, tw.walk_ids[k][pos])
             last = pos
             out[t] = float((states[:, lo:hi] == goal).float().mean())
@@ -635,7 +707,7 @@ class WholeValue:
         self.net = TwinNet(make, mean=self.cfg.twin_search == "mean") if self.cfg.twin else make()
         self.target = copy.deepcopy(self.net).eval()
         self.target_is_zero = True
-        self.opt = torch.optim.Adam(self.net.parameters(), lr=self.cfg.lr)
+        self.opt = torch.optim.Adam(self.net.parameters(), lr=self.cfg.lr, fused=self.device.type == "cuda")
         self.itr = 0
         self.update = 0
         self.target_updates = 0
@@ -760,6 +832,9 @@ class WholeValue:
                 kids = tw.step_all_phase(states[r], k).reshape(r.shape[0] * n_act, -1)
                 q = tw.costs[k][None, :] + self._values(kids, select if select is not None else net).reshape(
                     r.shape[0], n_act)
+                legal = tw.legal_all_phase(states[r], k)
+                if legal is not None:                     # the backup is over the legal actions only
+                    q = torch.where(legal, q, torch.full_like(q, float("inf")))
                 if select is None:
                     out[r] = q.min(dim=1).values
                 else:
@@ -795,7 +870,7 @@ class WholeValue:
             resid = y - self.baseline(u, self.tw.phase(unsolved=u))       # the network learns r = J - H
             t_data = time.time() - t0
             self.net.train()
-            loss_sum, n = 0.0, states.shape[0]
+            loss_sum, n = torch.zeros((), device=self.device), states.shape[0]    # read once per update (no GPU stalls)
             h = n // 2
             for _ in range(cfg.itrs_per_update):
                 for group in self.opt.param_groups:
@@ -818,8 +893,9 @@ class WholeValue:
                 self.opt.step()
                 if cfg.target_tau > 0 and not self.target_is_zero:
                     self._follow(cfg.target_tau)
-                loss_sum += float(loss.detach())
+                loss_sum += loss.detach()
                 self.itr += 1
+            loss_sum = float(loss_sum)
             last_loss = float(loss.detach())
             self.update += 1
             self.since_sync += 1

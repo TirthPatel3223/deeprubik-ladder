@@ -244,3 +244,215 @@ class MultiTokenQ:
         for q in self.q.values():
             q.target_is_zero = False
         return self
+
+
+# -- distillation tasks: one V network, many puzzles, each labelled by its own teacher ---------------------------
+#
+# The multi-puzzle test (docs/universal_network.md; plan of 2026-11-30). Every training puzzle goes through
+# ``build_distil_task``, so every one is seen exactly as the network that solved the Maltese saw it:
+#   - piece tokens (core/pieces.py), never sticker tokens;
+#   - every position with a 3D frame (centre + normal), every rigid move with its axis (per-generator flag);
+#   - the goal only through equality, no puzzle id;
+#   - V_T from the puzzle's own teacher (core/ladder_teacher.py for ladders, an exact table, or a whole-puzzle
+#     network), the potential H and the phases as training and search scaffolding only.
+
+STUDENT_CONFIG = dict(d=192, layers=4, heads=8, ff_mult=4, d_effect=32, hidden=128, home=False, generators=True,
+                      dec_layers=0, pieces=True)
+"""The Maltese network's config (data/universal/probe/maltese/pieces_vonly_192x4_382min_w1024.json). A larger joint
+network may change d, layers and heads only."""
+
+
+@dataclass
+class DistilTask:
+    """One puzzle for the V-only multi-puzzle distillation (scripts/distil_multi.py)."""
+    name: str
+    family: str
+    tp: TorchPair
+    teacher: Callable[[torch.Tensor], torch.Tensor]      # paired states -> V_T
+    teacher_kind: str
+    baseline: TorchBaseline
+    sampler: PhaseSampler
+    cfg: object                                            # its WholeConfig: walks, phase weights, potential
+    max_steps: int
+    time_limit: float                                      # seconds per test state
+    metric: str
+    cases: Callable[[int, int], list]                      # (seed, n) -> visible test states
+    check: Callable[[np.ndarray, list[int]], int]          # (visible state, actions) -> length; raises if unsolved
+    weight: float = 1.0
+    record: dict = field(default_factory=dict)
+    teacher_fingerprint: str | None = None                 # what its test report must name (core/teacher_check.py)
+
+
+def _ladder_teacher(ladder, tp, teacher_config, log):
+    """V_T and its WholeConfig exactly as scripts/probe_qhead.py --teacher ladder builds them."""
+    from core.ladder_teacher import LadderTeacher
+    from core.whole import WholeConfig, WholeValue
+
+    record = None
+    if teacher_config:
+        cfg = WholeValue.read_config(teacher_config)
+        rec_path = Path(teacher_config).with_name(Path(teacher_config).stem.removesuffix(".best") + ".train.json")
+        record = json.loads(rec_path.read_text()) if rec_path.exists() else None
+        t_sampler = PhaseSampler(tp.tw, cfg, log)
+    else:
+        cfg = WholeConfig(baseline="smooth")
+        t_sampler = PhaseSampler(tp.tw, cfg, log)
+        t_sampler.measure_walks()
+        d = np.asarray(cfg.depths, dtype=float)
+        cfg.phase_weights = tuple((d / d.sum()).tolist())
+    lt = LadderTeacher(ladder, tp.tw, t_sampler, log=log)
+    if record is not None:
+        lt.set_mixed(record["teacher"]["mixed"])
+    cfg.rung_costs = tuple(round(m, 3) for m in lt.mixed)
+    if cfg.baseline == "smooth" and not cfg.mixed_unsolved:
+        cfg.mixed_unsolved = tuple(t_sampler.mixed_unsolved(k) for k in range(tp.K))
+    s_slots = tp.n_slots
+    return (lambda states: lt.value(states[:, :s_slots])), cfg, lt
+
+
+def _plain_teacher_config(tp, log, cfg=None):
+    """Walks and phase weights for a teacher that is not a ladder (an exact table, a whole-puzzle network)."""
+    from core.whole import WholeConfig
+
+    cfg = cfg or WholeConfig(baseline="none")
+    if not cfg.depths or not cfg.mix_walks:
+        PhaseSampler(tp.tw, cfg, log).measure_walks()
+    if not cfg.phase_weights:
+        d = np.asarray(cfg.depths, dtype=float)
+        cfg.phase_weights = tuple((d / d.sum()).tolist())
+    return cfg
+
+
+def build_distil_task(name: str, family: str, puzzle, ladder: Ladder, frames: np.ndarray, axes: dict | None,
+                      empty: int | None, device: str, teacher="ladder", teacher_config: str | None = None,
+                      legality=None, notation=None, cases=None, check=None, time_limit: float | None = None,
+                      teacher_fingerprint: str | None = None,
+                      log: Callable[[str], None] = lambda _m: None) -> DistilTask:
+    """The one builder (module comment above). ``teacher`` is "ladder" (core/ladder_teacher.py, with
+    ``teacher_config`` a distil_whole.py checkpoint whose walks and teacher means to reuse), or an object with a
+    ``value(whole_states)`` method and optionally a ``cfg`` (an exact table, a whole-puzzle network)."""
+    from core.acceptance import AcceptanceConfig, deep_scrambles, solve_time_limit
+    from core.pieces import build_piece_spec
+
+    if frames is None:
+        raise ValueError(f"{name}: every training puzzle needs 3D frames (one representation for all)")
+    wp = WholePuzzle(ladder, mask="rung")
+    wp.legality = legality
+    spec = build_token_spec(wp, frames, empty, name=name, axes=axes)
+    tp = TorchPair(wp, spec, device, pieces=build_piece_spec(wp, frames, axes))
+    if isinstance(teacher, str):
+        if teacher != "ladder":
+            raise ValueError(f"unknown teacher {teacher!r}")
+        teacher_fn, cfg, _lt = _ladder_teacher(ladder, tp, teacher_config, log)
+        kind = "ladder"
+        teacher_fingerprint = ladder.fingerprint()
+    else:
+        s_slots = tp.n_slots
+        teacher_fn = (lambda states, t=teacher: t.value(states[:, :s_slots]))
+        cfg = _plain_teacher_config(tp, log, getattr(teacher, "cfg", None))
+        kind = type(teacher).__name__
+    baseline = TorchBaseline(cfg.baseline, cfg.rung_costs, tp.tw, cfg.mixed_unsolved)
+    sampler = PhaseSampler(tp, cfg, lambda _m: None)
+    max_steps = int(max(200, 4 * sum(cfg.depths)))
+    if notation is None:
+        from core.notation import PlainNotation
+
+        notation = PlainNotation(ladder.alg)
+    metric = notation.metrics[0][0]
+    if cases is None:
+        def cases(seed: int, n: int) -> list:
+            return [puzzle.apply_word(puzzle.goal, moves)
+                    for _d, moves in deep_scrambles(AcceptanceConfig(n_states=n, seed=seed), puzzle.num_moves)]
+    if check is None:
+        def check(vis: np.ndarray, acts: list[int]) -> int:
+            word = ladder.alg.simplify(ladder.alg.concat(*[wp.actions.words[a] for a in acts]))
+            if not np.array_equal(puzzle.apply_word(vis, list(word)), puzzle.goal):
+                raise AssertionError(f"{name}: a solution does not reach the goal on the simulator")
+            return int(notation.lengths(word)[metric])
+    return DistilTask(name=name, family=family, tp=tp, teacher=teacher_fn, teacher_kind=kind, baseline=baseline,
+                      sampler=sampler, cfg=cfg, max_steps=max_steps,
+                      time_limit=time_limit if time_limit is not None else solve_time_limit(puzzle), metric=metric,
+                      cases=cases, check=check, teacher_fingerprint=teacher_fingerprint)
+
+
+def _build_ladder(model, specs, radius: int, cache_dir: Path) -> Ladder:
+    return Ladder(model, analyse(model), specs, mitm_radius=radius, log=lambda _m: None).build(cache_dir=cache_dir)
+
+
+def registry_distil_task(name: str, device: str, family: str, ladder_name: str = "learned", radius: int = 7,
+                         teacher_config: str | None = None, log: Callable[[str], None] = lambda _m: None) -> DistilTask:
+    """A registered puzzle with its 3D model (Maltese, Tangram Extreme, original Tangram) and a registered ladder."""
+    from core.tokens import geometry_for
+    from puzzles.registry import get_puzzle
+
+    entry = get_puzzle(name)
+    puzzle = entry.build()
+    model = build_point_model(puzzle)
+    ladder = _build_ladder(model, entry.ladders()[ladder_name], radius, entry.cache_dir(ladder_name, radius))
+    frames, empty, axes = geometry_for(entry.name)
+    return build_distil_task(name, family, puzzle, ladder, frames, axes, empty, device, teacher="ladder",
+                             teacher_config=teacher_config, notation=entry.notation(ladder.alg), log=log)
+
+
+def _saved_specs(run_dir: Path):
+    saved = json.loads((run_dir / "ladder.json").read_text())
+    return specs_from_json(saved["specs"]), int(saved.get("radius", 7))
+
+
+def corpus_distil_task(name: str, device: str, family: str, root: str | Path = "data/corpus",
+                       log: Callable[[str], None] = lambda _m: None) -> DistilTask:
+    """A cubing.js corpus puzzle (data/corpus/pg/<name>.json, after core/goal_lock.py) with the ladder that
+    scripts/auto.py built and trained in data/corpus/ladders/<name>."""
+    from core.geometry import compile_geometry, load_geometry
+    from core.tokens import geometry_axes
+
+    root = Path(root)
+    compiled = compile_geometry(load_geometry(root / "pg" / f"{name}.json"))
+    model = build_point_model(compiled.puzzle)
+    run = root / "ladders" / name
+    specs, radius = _saved_specs(run)
+    ladder = _build_ladder(model, specs, radius, run / "rungs")
+    return build_distil_task(name, family, compiled.puzzle, ladder, compiled.frames, geometry_axes(compiled.geometry),
+                             compiled.empty, device, teacher="ladder", log=log)
+
+
+def tables_distil_task(name: str, tables: str | Path, run_dir: str | Path, device: str, family: str,
+                       log: Callable[[str], None] = lambda _m: None) -> DistilTask:
+    """A puzzle exported as gather tables with its 3D frames (David's Gear Cube: puzzles/davids_gear/tables.json)
+    and the ladder scripts/auto.py built for it."""
+    from core.puzzle_io import load_tables
+    from core.tokens import geometry_for
+
+    puzzle, _added = load_tables(tables)
+    model = build_point_model(puzzle)
+    specs, radius = _saved_specs(Path(run_dir))
+    ladder = _build_ladder(model, specs, radius, Path(run_dir) / "rungs")
+    frames, empty, axes = geometry_for(puzzle.name)
+    return build_distil_task(name, family, puzzle, ladder, frames, axes, empty, device, teacher="ladder", log=log)
+
+
+def tile_distil_task(n: int, device: str, family: str = "tiles", teacher_path: str | Path | None = None,
+                     log: Callable[[str], None] = lambda _m: None) -> DistilTask:
+    """An n x n sliding puzzle (puzzles/tiles.py). Teacher: the exact table (n = 3) or a whole-puzzle network
+    trained with the legality rule (scripts/train_tile_teacher.py)."""
+    from core.whole import WholeValue
+    from puzzles import tiles
+
+    puzzle, gap, model, ladder, wp0 = tiles.build_whole(n)
+    if teacher_path is None:
+        teacher = tiles.TableTeacher(wp0, device)
+    else:
+        teacher = WholeValue.from_checkpoint(wp0, teacher_path, device=device, log=lambda _m: None)
+
+    def cases(seed: int, k: int) -> list:
+        return tiles.scrambles(puzzle, gap, k, seed=seed)
+
+    def check(vis: np.ndarray, acts: list[int]) -> int:
+        word = [int(wp0.actions.words[a][0]) for a in acts]
+        if not np.array_equal(tiles.replay(puzzle, gap, vis, word), puzzle.goal):
+            raise AssertionError(f"tiles {n}x{n}: a solution does not reach the goal")
+        return len(word)
+
+    return build_distil_task(f"tiles_{n * n - 1}", family, puzzle, ladder, tiles.frames(n), {}, None, device,
+                             teacher=teacher, legality=wp0.legality, cases=cases, check=check,
+                             teacher_fingerprint=tiles.teacher_fingerprint(teacher), log=log)

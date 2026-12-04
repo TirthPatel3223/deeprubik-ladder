@@ -260,6 +260,9 @@ def test_smooth_baseline_is_continuous_on_average_at_the_rung_boundary(whole) ->
 
 
 def test_phased_search_with_the_exact_value_is_optimal(whole, exact) -> None:
+    """With the exact cost-to-go, the beam ranked by f (phase_first=False) and the default beam (an eighth reserved for
+    the most advanced phase) find optimal paths; strict phase order (phase_first=True, the ladder solver's order)
+    always solves but is not optimal (measured: 8 of 30 states). Every path respects the rung mask."""
     _, _, wp = whole
     states, keys, J = exact
     cfg = WholeConfig(res_dim=64, num_blocks=1, depths=(10, 10), mix_walks=(20, 20))
@@ -270,20 +273,26 @@ def test_phased_search_with_the_exact_value_is_optimal(whole, exact) -> None:
         return value._values(x, net)
 
     q = wp.quotient
-    for i, row in enumerate(np.random.default_rng(2).integers(0, len(states), 30)):
-        # every other search builds its next beam from many small chunks (the pool path of a very wide beam)
-        found = phased_beam_search(value.tw, exact_value, torch.as_tensor(states[row]), width=64, weight=1.0,
-                                   expand_children=(1 << 21) if i % 2 else 25)
-        assert found is not None
-        acts, cost = found
-        assert q.is_goal(q.apply_word(states[row], acts)[None])[0]
-        assert cost == pytest.approx(J[row])
-        # the path respects the mask: each action belongs to the phase of the state it was taken in
-        cur = states[row]
-        for a in acts:
-            k = int(wp.phase_of(cur)[0])
-            assert a in set(wp.phases[k].actions.tolist())
-            cur = q.step(cur[None], a)[0]
+    optimal = {False: 0, 0.125: 0, True: 0}
+    rows = np.random.default_rng(2).integers(0, len(states), 30)
+    for i, row in enumerate(rows):
+        for variant in optimal:
+            # every other search builds its next beam from many small chunks (the pool path of a very wide beam)
+            found = phased_beam_search(value.tw, exact_value, torch.as_tensor(states[row]), width=64, weight=1.0,
+                                       expand_children=(1 << 21) if i % 2 else 25, phase_first=variant)
+            assert found is not None
+            acts, cost = found
+            assert q.is_goal(q.apply_word(states[row], acts)[None])[0]
+            assert cost >= J[row] - 1e-6
+            optimal[variant] += bool(cost <= J[row] + 1e-6)
+            # the path respects the mask: each action belongs to the phase of the state it was taken in
+            cur = states[row]
+            for a in acts:
+                k = int(wp.phase_of(cur)[0])
+                assert a in set(wp.phases[k].actions.tolist())
+                cur = q.step(cur[None], a)[0]
+    assert optimal[False] == len(rows) and optimal[0.125] == len(rows)
+    assert optimal[True] < len(rows)
 
 
 def test_off_rung_penalty_costs_and_a_large_one_is_the_rung_mask(whole, exact) -> None:

@@ -354,6 +354,25 @@ class Structure:
             return _make_feature(orb, n, name, classify)
         raise KeyError(kind)
 
+    def class_feature(self, orbit: int, classes: Sequence[int], name: str = "coset") -> Feature:
+        """Feature of one orbit from a class of every point (``core/subgroup_chain.py``): a slot's value is the
+        tuple of the classes of the labels it holds. Classes must be equal on pieces that look alike (the coset
+        classes are), so the feature stays a function of the visible state."""
+        orb = self.orbits[orbit]
+        cls = np.asarray(classes)
+        table = np.full((orb.n_pieces, self.model.n), -1, dtype=np.int16)
+        radix = np.zeros(orb.n_pieces, dtype=np.int64)
+        for b in range(orb.n_pieces):
+            ids: dict[tuple, int] = {}
+            for content in orb.points:
+                labels = orb.arrangement[b, content]
+                if labels[0] < 0:
+                    continue
+                table[b, content] = ids.setdefault(tuple(int(cls[x]) for x in labels), len(ids))
+            radix[b] = len(ids)
+        goal = table[np.arange(orb.n_pieces), orb.ref_pos]
+        return Feature(name=f"orbit{orbit}.{name}", orbit=orb, table=table, radix=radix, goal=goal.copy())
+
     def candidate_features(self) -> list[Feature]:
         """Every distinct non-constant feature this module can build, per orbit."""
         out: list[Feature] = []

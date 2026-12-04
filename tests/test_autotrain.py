@@ -8,7 +8,7 @@ import pytest
 
 from core.acceptance import AcceptanceConfig
 from core.auto import AutoConfig, run_auto
-from core.autotrain import (AutoTrainConfig, _plateaued, _stalled, autotrain_rung, match_curve, mixing_length,
+from core.autotrain import (AutoTrainConfig, _plateaued, _stalled, _values_settled, autotrain_rung, calibration, match_curve, mixing_length,
                             time_per_test_state)
 from core.ladder import Ladder, RungSpec
 from core.quotient import TorchQuotient
@@ -35,6 +35,17 @@ def test_progress_rules() -> None:
     assert _plateaued(rows((1.0, 45.0), (1.0, 45.2), (1.0, 44.9)), 2, 0.01, 1.0)
     assert not _plateaued(rows((1.0, 45.0), (1.0, 46.0), (1.0, 40.0)), 2, 0.01, 1.0)
     assert not _plateaued(rows((0.9, 30.0), (1.0, 45.0), (1.0, 45.0)), 2, 0.01, 1.0)   # partial solves do not count
+
+
+def test_values_settled_rule() -> None:
+    """Phase B also waits for the values to stop rising (value / cost of the solutions found)."""
+    rows = lambda *xs: [{"solved": 1.0, "mean_cost": 50.0, "mean_value": v} for v in xs]  # noqa: E731
+    assert calibration({"mean_cost": 50.0, "mean_value": 40.0}) == pytest.approx(0.8)
+    assert calibration({"mean_cost": None, "mean_value": 40.0}) is None
+    assert not _values_settled(rows(10.0, 20.0, 30.0), 2, 0.02, 1.0)          # still rising: keep training
+    assert _values_settled(rows(40.0, 40.5, 39.0), 2, 0.02, 1.0)              # flat
+    assert not _values_settled(rows(40.0), 2, 0.02, 1.0)                      # too few tests
+    assert not _values_settled([{"solved": 0.5, "mean_cost": 50.0, "mean_value": 40.0}] * 4, 2, 0.02, 1.0)
 
 
 def test_test_states_get_time_in_proportion_to_the_moves() -> None:

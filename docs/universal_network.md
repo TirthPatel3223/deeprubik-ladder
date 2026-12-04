@@ -793,6 +793,308 @@ and the phased search, and nothing else.
     173 s. The median state is slightly shorter than the ladder's.
   - Per rung: 10.5 / 31.3 / 36.8 / 95.8 / 255.4, against the ladder's 10.5 / 27.2 / 48.8 / 88.4 / 247.4.
 
+## 7. The multi-puzzle test (V only): set-up, 2026-11-30
+
+Before the general network: can ONE V network, with the representation that solved the Maltese, learn several
+different puzzles together? Q-learning is set aside. The plan, with every measurement behind it, is
+`~/.claude/plans/pasted-content-id-ab37-we-are-reflective-acorn-of-bd3d5d33-d348-46bb-b457-b8ab43ed9c82.md`.
+
+**The puzzles** (piece tokens; generators and their orders; teacher):
+
+| Puzzle | Tokens | Generators | Teacher |
+|---|---|---|---|
+| Maltese Gear Cube | 73 | 3 (8) | hand-made ladder: 3 tables + 2 nets (kept) |
+| David's Gear Cube | 46 | 4 (4, 4, 4, 12) | designer: 2 tables + 1 net |
+| Tangram Cube Extreme | 104 | 5 (6, 6, 2, 2, 2) | hand-made ladder: frame table + 2 nets (kept) |
+| 5x5x5 | 116 | 12 (4) | designer: 3 learned rungs (to train) |
+| 3x3x3 | 20 | 6 (4) | designer: 2 learned rungs + 1 table (to train) |
+| 2x2x2, Skewb | 7, 13 | 3 (4), 4 (3) | exact tables |
+| Pyraminx | 14 | 8 (3) | designer: 3 tables (to build) |
+| Helicopter | 32 | 12 (2) | designer: 2 tables + 1 learned rung (to train) |
+| Little Chop | 23 | 6 (2) | designer: 1 learned rung (to train) |
+| Pentultimate | 31 | 6 (5) | designer: 2 learned rungs (to train) |
+| 8-puzzle, 15-puzzle | 9, 16 | 12, 24 swaps (2) | exact table; DAVI network (to train) |
+| Tangram Cube (held out) | 32 | 5 (3, 3, 2, 2, 2) | tables; zero-shot peek only |
+
+The Megaminx was dropped: the ladder designer's proposal alone passed 16 GB of RAM. The Pentultimate keeps the
+dodecahedron and the order-5 turns.
+
+**What was built and checked**
+- **One goal per puzzle** (`core/goal_lock.py`, `scripts/unlock_corpus.py`). The cubing.js exporter locked a corner on
+  every puzzle. Now a piece is locked only where the moves could otherwise turn the whole puzzle: a cut through the
+  centre, or a larger group without the lock (the 4x4x4: 24x). The 3x3x3, 5x5x5, Pyraminx and Helicopter are unlocked
+  (same group orders; the odd cubes keep their fixed centres). The exporter's versions stay as `<name>.locked.json`.
+- **One representation** (`core.token_multi.build_distil_task`). Every puzzle gets piece tokens, a 3D frame on every
+  token, generator tokens, the goal only through equality, and no puzzle id. The "has axis" flag is now per generator:
+  - David's Gear's U, F and L axes are found by a rigid fit (`core.tokens.rigid_axes`: -y, -z, +x, the Maltese
+    convention); its G and the tiles' slides get none.
+  - `tests/test_uniform_representation.py` checks all of it, and that the Maltese inputs and its 382-min network's
+    values are unchanged bit for bit (`tests/maltese_reference.py`, reference from 8dc6e37).
+- **Tiles** (`puzzles/tiles.py`, `core/legality.py`). The board is modelled as swaps of neighbouring cells, a swap legal
+  only when it moves the gap. Only the walks, the DAVI targets, the labels and the search apply the mask; the network
+  is unchanged.
+  - The swaps' position graph is the grid, so a tile's home distance is its Manhattan distance.
+  - `tests/test_legality.py` (brute force on the 8-puzzle): 181,440 states, diameter 31, exact targets, optimal and
+    legal searches.
+- **Teacher sizes** (`core/autotrain.py`). A new rung network is sized by the rung's estimated cosets: 256x2 up to
+  ~1e10, 512x3 up to ~1e25, 1000x4 above. A width repair steps up one class. Before, every rung network was 1000x4
+  (7-9 M parameters). Already-trained teachers are kept.
+- **Shared distillation code** (`core/distill.py`), used by `scripts/probe_qhead.py` and the new trainer
+  `scripts/distil_multi.py`.
+  - Each step is the Maltese V-only recipe; an effective batch of 2,048 by gradient accumulation, one puzzle per
+    micro-batch.
+  - Puzzles are weighted by progress after each screen; pause, stop and resume work.
+  - `tests/test_distil_multi.py`: the accumulated gradient equals one batch of 2,048 to 1e-4.
+- Measured training speed on the laptop, by network size: `scripts/bench_token_net.py`.
+- **GPU use (2026-11-30).** The rung trainer (`core/davi.py`), the whole-puzzle trainer (`core/whole.py`) and the
+  student (`scripts/distil_multi.py`) now use fused Adam/AdamW, and read the loss once per update instead of once per
+  step. A per-step read made the CPU wait for the GPU 100 times per update.
+  - Measured on the 3x3x3's rungs:
+    - 256x2: 0.53 -> 0.35 s per 100 training steps; a whole update 0.69-0.77 -> 0.56 s;
+    - 512x3: 0.76 -> 0.51 s per 100 steps;
+    - 1000x4: 2.14 -> 1.86 s per 100 steps.
+  - GPU use is now 88-100% except for the smallest network on a 12-action rung (61%), where each step is too small to
+    fill the GPU.
+  - An update's Bellman targets (every child valued) already ran at 96-100%. They are most of an update on rungs with
+    many actions: 25 of 27 s at 1000x4 with 160 actions.
+
+**The whole-puzzle search dropped states that had just finished a rung (found 2026-12-01, fixed).**
+- The 5x5x5 specialist's 60-min screen solved 0 of 16 states and took 160 min. At the screen's beam of 1,024, the
+  teacher's own search solved only 12 of 16.
+- All failures circled in rung 1 (the edges) until the 716-step cap. Yet rung 1's network alone, at the same beam,
+  solved all of those states: 32/32 test, 64/64 final, and the 4 failed screen states in 43-75 moves.
+- **Cause.** V_T = h_k + the later rungs' mixed means. When a state crosses into rung 2, the mean m_2 = 97.3 is
+  replaced by h_2 of the state actually reached, which runs from 84 to 111.
+  - On the failed states every crossing state's V_T rose, by 2.6 to 9.6, above the nearly finished rung-1 states.
+  - Ranked by f alone, the beam cut them every time.
+  - The student learns V_T and inherited it: started at rung 2 or 3 it solved, started at rung 1 it never crossed.
+- **Fix:** `phased_beam_search(phase_first=0.125)`, the default. An eighth of the beam is reserved for the best states
+  of the most advanced phase in the pool; the rest is kept by f as before.
+
+| Search | Toy ladder, exact value (30 states) | 5x5x5 teacher, beam 1,024 (16 states) | Tangram Extreme teacher |
+|---|---|---|---|
+| By f alone (before) | 30/30 optimal | 12/16 | 16/16, 87.94 steps |
+| Strict phase order (the ladder's) | 8/30 optimal (4.8 moves longer on a mean of 12.3) | 16/16, 251.7 | 16/16, 87.94 |
+| Reserve an eighth (now) | 30/30 optimal | 16/16, 251.4 | 16/16, 87.94 |
+
+- Teacher screen caches from the old search are kept as `data/universal/multi/teacher_*_w1024.old_search.json`.
+- Retraining rung 1 with a target copy every update did not help: mean target 11 -> 12.6 in 10 min, beam-1,024
+  solutions 67.7 -> 75.7 moves. It was stopped, and the old network kept (`scripts/retrain_rung.py`, kept for later).
+
+**Every teacher passes a test before a student learns from it** (`core/teacher_check.py`).
+- The test: 50 random states, each scrambled by 2,000 to 5,000 random moves (legal slides for tiles, seed 2026). The
+  teacher's own search must solve all of them, and every solution is replayed on the simulator.
+- How each teacher is tested:
+  - ladders: `core/acceptance.py`, through `scripts/auto.py --accept-n 50` for new teachers and `scripts/accept.py --n 50`
+    for existing ones;
+  - tiles: `scripts/accept_tiles.py`.
+- The verdict must be PASS or PASS_SLOW.
+- A report counts only for the teacher it tested: its fingerprint (a ladder's rungs, tables and training updates, or a
+  tile teacher's) must match the teacher as it is now.
+- `scripts/distil_multi.py --require-teachers` refuses to train otherwise. `scripts/check_teachers.py` lists the
+  status.
+- Existing teachers are tested too: Maltese, David's Gear, Tangram Extreme, 2x2x2, Skewb, 8-puzzle, and the held-out
+  original Tangram.
+
+**Starting it** (started 2026-11-30, 21:05). The queue `scripts/runs/multi_queue` runs one GPU job at a time:
+- the tests of the existing teachers (`00_test_*`);
+- the new teachers (Pyraminx, 3x3x3, Helicopter, Little Chop, 15-puzzle, Pentultimate, 5x5x5; about 15-20 h), each
+  with its 50-state test;
+- the sizing-rule check;
+- the anchor specialists (Tangram Extreme, 15-puzzle, 5x5x5);
+- the pilot at 2.75 M and at 16.8 M.
+
+Start it with
+`Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File scripts\runs\multi_queue\runner.ps1" -WindowStyle Hidden`.
+Stop it by creating `data\universal\queue_multi\STOP`. Progress is in `data\universal\queue_multi\runner.log`.
+
+The full 13-puzzle run goes to Colab: `scripts/pack_for_colab.py`, then `tools/colab/multi_full_run.ipynb`.
+
+**The 5x5x5's edge rung was too big to teach, and fixed stopping clocks were wrong (2026-12-01).**
+- Cause, measured: the student's rung-1 regret was 1.5x the teacher's value gap between sibling moves. The
+  teacher's 2^118.9 edge rung on single moves had compressed values. Its *calibration* (mean value on the test
+  states / mean cost of the solutions found) was 0.28. A beam of 4,096 still solved with it, so neither its test nor
+  its stop rule saw the problem.
+- Calibration across every trained rung: 0.80-0.98 for the converged ones; 0.28 (5x5x5 edges, 2^118.9) and 0.19
+  (Pentultimate corners, 2^84.3) for the two weak ones. Both had stopped rising, so more training was no cure.
+- **Designer rule 5** (`core/discover.py`, `scripts/auto.py --max-single-move-bits`, default off): a learned rung
+  solved with single moves has at most 2^cap cosets; macro rungs are not capped. A dry run at 2^64 split the
+  5x5x5's first rung into wing orbit 0 (2^51.5, single moves), then the rest of the edges on 6-move macros. The
+  predicted length goes from 165 to about 186 moves. At 2^80 the first rung stays 2^79 on single moves, so that cap
+  was not used.
+- **Rung stop rule** (`core/autotrain.py`): phase B also waits until values/cost has not risen by 0.02 in 3 tests. The
+  kept network is the latest within 2% of the best mean cost, not an earlier one with less propagated values. Each
+  test logs values/cost. `scripts/check_rung_values.py` refuses a ladder with a learned rung below 0.5.
+- **Specialist stop rule** (`scripts/distil_multi.py --stop plateau`): the run stops on diminishing returns, not a
+  clock. Waste (regret / the phase's mean move cost, averaged) is measured each diagnostic. After 2 diagnostics
+  without a 5% gain, a gate screen runs: stop if it is met, else drop the learning rate (x0.3, at most twice), then
+  stop at the next plateau. `--minutes` is a safety cap only. Before this, the Maltese specialist needed 382 min,
+  while Tangram Extreme and the 15-puzzle were done well inside 60.
+- The old ladder is kept as `data/corpus/ladders/pg_5x5x5.v1_edges_2e119`, and the old specialist as `spec_5x5x5_192x4`.
+  Queue jobs `14b` (teacher v2) and `14c` (value check, then specialist v2) run them; `14d` stops before the pilots.
+
+**Pilot 1 (2.75 M, 8 puzzles), paused by the user at 169.3 training min, step 103,321 (2026-12-02).**
+- 119-min screen (16 states): 2x2x2, Skewb, Pyraminx and 8-puzzle at their teachers' lengths; Helicopter +5%, 3x3x3
+  +10%, Tangram Extreme +18% (104.1 vs 87.9), David's Gear 14/16 and 153.1 vs 77.3.
+- 160-min gate (4 states) not met (3x3x3 +19%, Helicopter +8%, Tangram +18.5%, David's Gear 3/4): learning rate x0.3.
+- The Tangram-only specialist at the same size reached 88.6 in 60 min; in the pilot the Tangram had about 20 min worth
+  of samples. So the gap looks like its share of training, not the network's size.
+- **Weighting fix** (`scripts/distil_multi.py`), from what the pilot's weights did:
+  - The 4-state gate screen overwrote the 16-state weights: David's Gear fell from 59% to 22% of training on 3 of 4
+    states. Gate screens no longer change the weights; a resumed run recomputes them from the last periodic screen.
+  - The 3x3x3 at +10% got the same weight as a puzzle at its teacher's length (the floor, 0.1), while David's Gear took
+    59%. Now `--floor 0.03` and `--weight-cap 0.5`. On the 119-min screen: 3x3x3 10.6% (was 5.4%), Tangram 19.1%
+    (9.7%), Helicopter 5.7%, David's Gear 52.1% (58.5%), the four learned puzzles 3.1% each (5.3%).
+  - The excess length compares only the states both solved (the old mean mixed 14 student states with 16 teacher
+    states). Screens keep each state's result.
+- **David's Gear diagnosis** (the paused network, step 103,321; the screen's 16 states, beam 1,024, 180 s, rung keys):
+  - Student 15/16, 1,482 moves against the teacher's 1,165 on the 15 both solved (+27%; +19% without state 1,
+    234 vs 116). The 119-min mean of 153.1 was a heavy tail plus the mixed-set comparison.
+  - The search's structure is not the problem: student and teacher reach the last phase (orbit2_full, 164 actions) at
+    the same step, 3-4, on every state. Every extra step is inside orbit2_full: typically 18 against 14, state 1 64
+    against 26.
+  - State 3 fails for want of values, not time: 78 steps in orbit2_full at 180 s, and with 540 s the search's whole
+    200 steps, against the teacher's 14. orbit2_full also has the pilot's highest regret, 4.14.
+  - The student's search takes about 2.1 s a step against the teacher's 0.08 (a 46-token transformer valuing 1,024 x
+    164 children). That costs time but does not cause the failure.
+  - So David's Gear needs better values in orbit2_full, i.e. training. Its large share of training is justified.
+- **Resumed with the new weighting** (14:55; only job 15, outside the queue runner; the queue stays stopped). Plateau at
+  211 min: gate not met (3x3x3 +14%, Helicopter +5.2%, David's Gear 4/4 +42%, Tangram +13%), learning rate x0.09.
+  Plateau at 251 min: gate not met (David's Gear 3/4), so training ended: **step 138,807, 250.6 training min**.
+  Samples per puzzle: David's Gear 86.4 M, Tangram 37.4 M, 3x3x3 31.4 M, the others 25-27 M.
+- **Final screen** (16 states; excess on the states both solved):
+
+  | Puzzle | Solved | Student | Teacher | Excess | 119 min |
+  |---|---|---|---|---|---|
+  | 2x2x2 | 16/16 | 10.94 | 10.94 | 0% | same |
+  | Skewb | 16/16 | 8.38 | 8.38 | 0% | same |
+  | Pyraminx | 16/16 | 14.38 | 14.19 | +1.3% | 14.25 |
+  | 8-puzzle | 16/16 | 21.69 | 21.69 | 0% | same |
+  | Helicopter | 16/16 | 50.69 | 48.19 | +5.2% | 50.81 |
+  | 3x3x3 | 16/16 | 53.94 | 47.94 | +12.5% | 52.81 |
+  | Tangram Extreme | 16/16 | 91.94 | 87.94 | +4.5% | 104.06 |
+  | David's Gear | 13/16 | 114.8 | 77.3 | +49.9% | 14/16 |
+
+  - The Tangram closed most of its gap (+18% to +4.5%) once its share of training doubled.
+  - The 3x3x3 and Helicopter did not move in the last 130 min.
+  - David's Gear is bimodal. 11 states are near the teacher (+13% on them). Five are lost in orbit2_full: three
+    fail (states 3, 4, 5) and two are 268 vs 116 and 298 vs 59 moves.
+  - Three times the samples of any other puzzle did not fix it, and its orbit2_full regret stayed at 4.0-4.2. At
+    2.75 M, more training does not fix David's Gear's last phase.
+- **Zero-shot on the held-out original Tangram** (2026-12-02; 32 piece tokens, phases frame 7 and pieces 783 actions;
+  16 screen states, seed 1; no training on it). The networks supply every value; the puzzle's own ladder supplies only
+  the phase split and the moves. Steps, mean over the states solved:
+
+  | Beam | Teacher | Pilot 1 (8 puzzles) | Tangram Extreme specialist | Untrained (random weights) |
+  |---|---|---|---|---|
+  | 1,024 | 16/16, 16.7 | 16/16, 18.2 (+9%) | 16/16, 18.2 (+9%) | 16/16, 17.4 (+4%) |
+  | 64 | 16/16, 17.1 | 16/16, 21.4 (+25%) | 16/16, 53.4 (+213%) | 16/16, 27.9 (+64%) |
+  | 8 | 16/16, 17.3 | 16/16, 70.2 (+307%) | 16/16, 647.0 | 16/16, 185.6 (+976%) |
+  | 1 (greedy) | 16/16, 19.3 | 15/16, 368.9 | 0/16 | 1/16, 556 |
+
+  - At beam 1,024 the test means nothing: the puzzle is small enough that the search solves it even with random
+    values. Narrow beams depend on the values.
+  - There, the multi-puzzle network clearly beats random weights: +25% against +64% at beam 64, and 15/16 against
+    1/16 greedy. So some of what it learned transfers.
+  - The Tangram Extreme-only network is worse than random weights at every narrow beam. A single-puzzle network
+    transfers negatively; the multi-puzzle one transfers positively, though far from the teacher.
+  - Script: scratchpad zero_shot_tangram.py / zero_shot_w.py. 16 states and one seed, so these are indications.
+  - Correction: the untrained network outputs one constant for every state, so its column is a search with no
+    values at all, not a random heuristic.
+- **Zero-shot on the held-out 24-puzzle** (5x5; 8 states, seed 1, 60 s each; no exact teacher at this size, so the
+  Manhattan-distance heuristic is the reference). Slides, mean over the states solved:
+
+  | Beam | Manhattan | Pilot 1 (trained on the 8-puzzle) | 15-puzzle specialist | Untrained |
+  |---|---|---|---|---|
+  | 1,024 | 8/8, 145.3 | 0/8 | 8/8, 127.0 | 0/8 |
+  | 64 | 8/8, 260.3 | 0/8 | 8/8, 180.8 | 0/8 |
+  | 8 | 8/8, 705.0 | 0/8 | 8/8, 562.3 | 0/8 |
+
+  - The 15-puzzle specialist transfers from 4x4 to 5x5, beating Manhattan by 13-31%. The pilot, whose only tile
+    puzzle is 3x3, solves nothing.
+  - Its values still order states: rank correlation 0.96 with Manhattan on walks of depth 2-2,000 (the specialist
+    0.99). But they are compressed, levelling off near 26 (the 8-puzzle's largest distance is 31), and wrong near the
+    goal (depth 2: 5.2, depth 5: 4.9).
+  - Scaling its values x2, x4 or x8 still solves 0/8 at beams 64 and 1,024. So the trouble is its ranking of
+    neighbouring states and its values near the goal, not their scale.
+- **The 6x6x6 was not tested.** The network needs the designer's phases and a built ladder. The 5x5x5's ladder
+  already failed to train, and the pilot has seen no cube above 3x3x3, so 0 solved is expected. It is better tested
+  after the full run, which includes the 5x5x5.
+
+## 8. Rule 6: rungs that are subgroups (2026-12-02, design only, nothing trained)
+
+**Why.** The designer's rungs (`core/discover.py`) all say "solve these pieces". So every later rung must keep them
+solved, which on a cube needs 3-cycle macros. The 5x5x5 v2 edge rung mixed in ~151 macro actions and no network learned
+it; every rung that trained mixed in 7-24. The 6x6x6 would need more such rungs. Asked by the user: "find a solution
+that works so that we can have 6 by 6 in the training as well".
+
+**The idea** (`core/subgroup_chain.py`, `scripts/design_subgroup_chain.py`). A rung's goal is "the state can now be
+finished with fewer kinds of move": a chain G = H_0 > H_1 > ... > 1 of subgroups generated by powers of the moves.
+Rung i solves H_i -> H_{i+1} with H_i's own moves: single turns or half turns, so walks mix fast however many rungs
+come before. Thistlethwaite's and Kociemba's 3x3x3 methods and the big-cube reductions are chains of this kind. Here
+the chain is found from the move tables alone:
+- *move classes*: one per generator with its powers. With `--basis slices` (the default), each axis's generators are
+  re-chosen as the smallest-support elements of that axis's (commuting) group: its single layers. The cubing.js
+  exports give each move as one side of a cut, i.e. a block of layers. On the wide-move basis the 6x6x6 lattice had a
+  gap from 2^320 to 2^139, so no chain fit the cap; on single layers it is smooth.
+- *cells*: classes of one kind (same points moved per orbit) on one axis (a connected component of "commute"), each
+  restricted as a whole to all / half turns / none. A subgroup is one level per cell.
+- *sizes, exact and visible*: Schreier-Sims (sympy's randomised version for the search, its deterministic one to
+  recount the chosen chain). Identical-looking centres make the labelled order overcount: the visible count is
+  |H| / |H n K0|, K0 the colour-preserving elements. It is computed from the stabiliser of the distinguishable points
+  (pieces found across orbits: a wing's two stickers lie in two orbits), by the alternating-group product formula
+  when it provably applies, else by sympy's subgroup search. Checked: 3x3x3 2^65.23, 4x4x4 7.40e45 (exact
+  integer), 5x5x5 2^247.32, 6x6x6 2^386.00. A rung's size is visible(H_i) / visible(H_{i+1}), an exact number where
+  rule 5's estimate was a lower bound (it missed the v2 edge rung by ~20 bits).
+- *the chain*: a learned rung at most 2^64 (rule 5's cap), a table at most 10^7. Small lattices are measured whole
+  and solved by dynamic programming (objectives: fewest learned rungs; fewest rungs; least predicted cost). Large ones
+  use a lazy beam search: one-cell restrictions as deep as the cap allows; axis symmetry used only after sampled
+  subgroups confirm it.
+
+**Results** `[measured 2026-12-02, data/corpus/designs/*_chain.log and *_slices.log]`:
+
+| puzzle | lattice | chain | predicted moves (counting bound) |
+|---|---|---|---|
+| 3x3x3 | 27, whole | Thistlethwaite rediscovered: tables of 2,048 / 1,082,565 / 29,400 / 663,552 | 33 |
+| 4x4x4 (wide moves) | 19,683, whole | **8 tables, no learned rung** (or 3 learned rungs, 43 predicted) | 68 |
+| 4x4x4 (slices) | 729, whole | 9 tables, no learned rung (or 3 learned rungs, 62 predicted) | 100 |
+| 5x5x5 (wide moves) | 729, whole | 4 learned (2^51.2, 2^60.7, 2^61.0, 2^61.3) + table 9,216 | 90 |
+| 5x5x5 (slices) | 729, whole | 4 learned (2^59.7, 2^63.1, 2^62.2, 2^62.4) | 124 |
+| 6x6x6 (slices) | 19,683, lazy (361 measured, 16 min) | 6 learned (2^61.8, 61.8, 62.9, 57.5, 60.5, 63.0) + table 403,200 | 249 |
+
+On the 5x5x5 the lazy search found the same shape as the full one (4 learned + 1 table). Predicted moves are the
+counting bound (bits / log2 actions x mean action cost): real ladders have run 1.5-2x above it.
+
+**Open before anything is built (step 3):**
+- *Hidden factors.* Colouring each piece by the smaller group's orbits can miss a parity: on Thistlethwaite's third
+  step it shows 4,900 colourings for 29,400 cosets (factor 6, the corner tetrad twist and parity). Table rungs can
+  measure it exactly (table size against the exact index) and pass the missing elements on as Schreier-generator
+  macros, as the ladder builder already does. For learned rungs, sympy's subgroup search was too slow (more than 10
+  min on the first 5x5x5 rung). A learned rung can avoid the question if it sees the whole state and its goal is an
+  exact membership test.
+- *Identical centres in the goal test.* In most rungs the smaller group keeps fewer colour-preserving centre
+  permutations than G does (5x5x5: 2^53.0 in G, 2^41.7 after rung 0). So "can H finish this visible state" is not one
+  sift of the decoded labels: it must allow any relabelling of identical centres (a matching or backtracking sift).
+- Mixing of the chosen rungs is expected to be fast (single moves) but is not yet measured.
+
+### 8.1 Exact goals (2026-12-03): the 5x5x5 has no exact chain in either lattice
+
+A rung trained on the coset colouring (each point coloured by its orbit under <H_{i+1}, K0>, K0 the swaps of
+look-alike pieces) stops on every state that shows the goal colouring. That is the subgroup only when the step's
+*hidden factor* (visible cosets / colourings that H_i reaches) is 1. `colouring_count` measures it by an
+orbit-stabiliser chain; `StepChecker` and `exact_chain` keep only exact steps; `scripts/check_subgroup_steps.py`
+sweeps a whole lattice on all cores. Checks: Thistlethwaite's phase 3 has factor 6 (the corner tetrads), the 2x2x2
+rule-6 ladder solves 200/200, the 3x3x3 table rung lands in its subgroup 300/300.
+
+The first 5x5x5 chain (4 learned + table) had factors 1, 2, 39,200 and 2e10 on its four learned rungs: its centres are
+look-alike (four X- and four T-centres of each colour) and half-turn subgroups split them, and half-turn subgroups
+also hide tetrad-like structure in the other pieces. Colouring look-alike centres by their real colour (a goal *set*)
+does not cure it (factors 1, 2, 32, 2e7). Sweeps of every step (1,796 outer+wide, 1,717 single-layer, up to axis
+symmetry): exact steps reach down from the top only to 2^196 (2^185 single-layer), and up from solved only to the
+outer-turns group, 2^65. The reduction middle has no exact step in either lattice, so no 5x5x5 ladder of this kind
+is correct. The way through is a goal test that is exact by construction: middle rungs that see the whole state and
+test membership of the subgroup (allowing any swap of look-alike centres). Not built; awaiting the user.
+
 ## Sources
 
 Puzzle solving:

@@ -285,20 +285,48 @@ def rotation_axis(rotation: np.ndarray, normal: np.ndarray) -> np.ndarray:
     return n if abs(s) < 1e-9 else n * np.sign(s)
 
 
+def rigid_axes(puzzle, centres: np.ndarray, tol: float = 1e-4) -> dict:
+    """Move name -> rotation axis (right-hand rule), for every move of a tables puzzle that is a rigid rotation of
+    the positions it moves about the centre. The rotation is fitted to where each moved position's content goes
+    (Kabsch); a move it does not fit to within ``tol`` of the puzzle's radius gets no axis. David's Gear's U, F and L
+    are rigid turns; its G twists every corner about its own diagonal and turns the centres, so it has none."""
+    centres = np.asarray(centres, dtype=float)
+    big = float(np.linalg.norm(centres, axis=1).max()) or 1.0
+    out: dict = {}
+    for m, name in enumerate(puzzle.move_names):
+        idx = np.asarray(puzzle.idx[m])
+        moved = np.flatnonzero(idx != np.arange(len(idx)))
+        if len(moved) < 3:
+            continue
+        p, q = centres[idx[moved]], centres[moved]                 # the content at idx[i] goes to position i
+        u, _s, vt = np.linalg.svd(p.T @ q)
+        r = vt.T @ u.T
+        if np.linalg.det(r) < 0:
+            vt[-1] *= -1
+            r = vt.T @ u.T
+        if float(np.linalg.norm(p @ r.T - q, axis=1).max()) > tol * big:
+            continue
+        out[name] = rotation_axis(r, q.mean(0))
+    return out
+
+
 def generator_features(model: PointModel, p_dest: np.ndarray, p_shift: np.ndarray, frames: np.ndarray | None,
                        axes: dict | None) -> dict:
     """Everything static about the generators: per generator (G, F_GEN), per position and generator (D, G, F_PG),
     per pair of generators (G, G, F_GG), and the move -> generator map. ``axes`` maps a move's name to its axis
-    (right-hand rule); without it, or without frames, the geometric columns are zero and flagged so."""
+    (right-hand rule). The geometric columns are filled per generator: a generator whose move has no axis (David's
+    Gear's G, which twists every corner about its own diagonal; a tile puzzle's slides), or any generator when there
+    are no frames, has them zero and its "has axis" flag 0. A puzzle whose generators all have axes gets the same
+    numbers as before the flag was per generator."""
     family, amount, order, canon = generator_families(model.gens)
     d = p_dest.shape[1]
     g = len(order)
     moved = np.stack([(p_dest[c] != np.arange(d)) | (p_shift[c] != 0) for c in canon], 1)        # (D, G)
     cyc = np.stack([cycle_lengths(p_dest[c]) for c in canon], 1) / order[None, :]
     names = tuple(model.move_names)
-    have = axes is not None and frames is not None and all(names[c] in axes for c in canon)
+    has = np.array([axes is not None and frames is not None and names[c] in axes for c in canon], dtype=bool)
     gen = np.stack([np.log(order) / np.log(12.0), order == 2, moved.mean(0),
-                    np.bincount(family, minlength=g) / order, np.full(g, float(have))], 1)
+                    np.bincount(family, minlength=g) / order, has.astype(float)], 1)
     pg = np.zeros((d, g, F_PG))
     pg[..., 0] = moved
     pg[..., 1] = np.where(moved, cyc, 0.0)
@@ -311,8 +339,8 @@ def generator_features(model: PointModel, p_dest: np.ndarray, p_shift: np.ndarra
             gg[i, j, 1] = float(np.array_equal(a[b], b[a]))
             both, either = (moved[:, i] & moved[:, j]).sum(), (moved[:, i] | moved[:, j]).sum()
             gg[i, j, 5] = both / max(either, 1)
-    if have:
-        ax = np.stack([np.asarray(axes[names[c]], dtype=float) for c in canon])
+    if has.any():
+        ax = np.stack([np.asarray(axes[names[c]], dtype=float) if h else np.zeros(3) for c, h in zip(canon, has)])
         ax /= np.maximum(np.linalg.norm(ax, axis=1, keepdims=True), 1e-12)
         f = np.asarray(frames, dtype=float)
         c, n = f[:, :3], f[:, 3:6]
@@ -323,9 +351,17 @@ def generator_features(model: PointModel, p_dest: np.ndarray, p_shift: np.ndarra
         cos = u @ ax.T                                                         # (D, G)
         along = c @ ax.T
         off = np.linalg.norm(c[:, None, :] - along[..., None] * ax[None], axis=-1) / big
-        pg[..., 2], pg[..., 3], pg[..., 4], pg[..., 5], pg[..., 6] = 1.0, cos, np.abs(cos), off, n @ ax.T
+        col = has[None, :]
+        pg[..., 2] = col
+        pg[..., 3] = np.where(col, cos, 0.0)
+        pg[..., 4] = np.where(col, np.abs(cos), 0.0)
+        pg[..., 5] = np.where(col, off, 0.0)
+        pg[..., 6] = np.where(col, n @ ax.T, 0.0)
         dot = ax @ ax.T
-        gg[..., 2], gg[..., 3], gg[..., 4] = 1.0, dot, np.abs(dot)
+        both = has[:, None] & has[None, :]
+        gg[..., 2] = both
+        gg[..., 3] = np.where(both, dot, 0.0)
+        gg[..., 4] = np.where(both, np.abs(dot), 0.0)
     return dict(family=family, amount=amount, order=order, canon=canon, gen=gen.astype(np.float32),
                 pg=pg.astype(np.float32), gg=gg.astype(np.float32), moved=moved)
 
@@ -532,7 +568,31 @@ def geometry_for(entry_name: str) -> tuple[np.ndarray | None, int | None, dict |
         n[np.arange(len(c)), big] = np.sign(c[np.arange(len(c)), big])
         names = ("U", "U'", "L", "L'", "F", "F'")
         return np.concatenate([c, n], 1), None, dict(zip(names, mg.move_axes()))
+    if entry_name in ("davids_gear", "davids_gear_cube"):
+        return davids_gear_geometry()
     return None, None, None
+
+
+FACE_NORMALS = {"U": (0, 1, 0), "D": (0, -1, 0), "F": (0, 0, 1), "B": (0, 0, -1), "R": (1, 0, 0), "L": (-1, 0, 0)}
+
+
+def davids_gear_geometry(path: str | None = None) -> tuple[np.ndarray, None, dict]:
+    """David's Gear Cube's frames and axes from its exported tables (puzzles/davids_gear/tables.json, from the 3D
+    model): each position's real sticker centroid (``centroid_3d``, not the unit-sphere projection, so the radii vary
+    as the Maltese's and the corpus's do) and its face's outward normal; the axes of its rigid moves by
+    ``rigid_axes``. G gets none (it is not one rotation)."""
+    import json
+    from pathlib import Path
+
+    from core.puzzle_io import load_tables
+
+    p = Path(path) if path else Path(__file__).resolve().parents[1] / "puzzles" / "davids_gear" / "tables.json"
+    data = json.loads(p.read_text())
+    pos = sorted(data["positions"], key=lambda r: r["index"])
+    c = np.array([r["centroid_3d"] for r in pos], dtype=float)
+    n = np.array([FACE_NORMALS[r["face"]] for r in pos], dtype=float)
+    puzzle, _names = load_tables(p)
+    return np.concatenate([c, n], 1), None, rigid_axes(puzzle, c)
 
 
 # -- paired states on a torch device ------------------------------------------------------------------------
@@ -643,6 +703,13 @@ class TorchPair:
 
     def phase(self, states: torch.Tensor | None = None, unsolved: torch.Tensor | None = None) -> torch.Tensor:
         return self.tw.phase(None if states is None else states[:, :self.n_slots], unsolved)
+
+    def legal_all_phase(self, states: torch.Tensor, k: int) -> torch.Tensor | None:
+        """(n, A_k) bool, which of phase k's actions are legal (core/legality.py); None when all always are."""
+        return self.tw.legal_all_phase(states[:, :self.n_slots], k)
+
+    def legal_walk(self, states: torch.Tensor, k: int) -> torch.Tensor | None:
+        return self.tw.legal_walk(states[:, :self.n_slots], k)
 
     def step_all_phase(self, states: torch.Tensor, k: int) -> torch.Tensor:
         """(n, S + D) -> (n, A_k, S + D): every state under every action of phase k."""

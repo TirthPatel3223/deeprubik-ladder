@@ -32,6 +32,25 @@ Rule 4, bits per macro length (chooses each rung)
     When no candidate leaves short macros, the largest whole-kind candidate is taken: splitting further
     only lengthens the macros of what follows.
 
+Rule 5, learnable size of a rung on single moves (optional, ``max_single_move_bits``)
+    The score above never penalises size, so it merges kinds of piece as long as bits grow faster than the
+    macros left behind: on the 5x5x5 it took wings and midges together, ~2^118.9 cosets solved one move at a
+    time. A value network on such a rung needs ~55 unit-cost steps; DAVI moves its values about one move
+    further per target update, so they stayed compressed (mean ~11 against ~55 real) and a student
+    distilled from them could not rank sibling moves. Every learned rung up to ~2^76 has trained to
+    convergence; the two that did not were 2^84.3 and 2^118.9. With the cap, a learned candidate solved
+    with single moves (the primitive pool) whose bits exceed it is passed over for the best one under it
+    (the smallest, if none is). A rung on macros has its own, higher cap (``max_macro_bits``): one macro step
+    carries 6-10 moves of value, and the 5x5x5's 2^75.9 macro rung trained in 34 minutes, but the Pentultimate's
+    2^84.3 macro rung did not converge (calibration 0.19). Default: no cap on either.
+
+    Bits are a lower bound when the table does not fit, so a size cap alone can pass a hard rung: on the 5x5x5 the
+    rest of the edges after one wing orbit was estimated at 2^39.8 (its parts at ~2^62), and on its macros (3-cycles
+    of 6-10 moves) random walks took ~151 actions to mix. No network learned it (0 of its test states in 4 h, up to
+    2000 x 4); every rung that has trained mixes in 7-24. With ``max_mixing`` the walks are measured as the trainer
+    measures them (``core.autotrain.match_curve``, on the rung's quotient and actions) and a learned candidate that
+    mixes slower is passed over like one over the size cap.
+
 A rung gets an exact table when it fits the budget and a value network otherwise. The candidate pool of the
 next rung is computed as the ladder builder computes it (the previous pool, meet in the middle, and the
 Schreier generators of a table), so a kind that only longer macros reach is still found.
@@ -73,6 +92,7 @@ class Candidate:
     whole: bool = False          # a whole kind of piece, or two
     n_actions: int = 0
     mean_cost: float = 0.0
+    mixing: int | None = None    # random actions for the rung's walks to mix (rule 5), when measured
     quotient: Quotient | None = field(default=None, repr=False)
     table: CosetTable | None = field(default=None, repr=False)
 
@@ -334,9 +354,13 @@ def propose_ladder(model: PointModel, structure: Structure, radius: int = 6, tab
                    n_shortest: int = 12, max_actions: int = 64, bundle: bool = True, merge: bool = True,
                    pool_cap: int = 200_000, max_pairs: int = 4_000_000, open_sample: int = 5000,
                    log: Callable[[str], None] | None = None, _first: Sequence[int] = (),
-                   _depth: int = 0) -> tuple[list[RungSpec], dict]:
+                   _depth: int = 0, max_single_move_bits: float = math.inf,
+                   max_macro_bits: float = math.inf,
+                   max_mixing: int | None = None) -> tuple[list[RungSpec], dict]:
     """Rungs from the rules above. Returns the rung specifications and the measurements (``report``:
-    periods, groups, every scored candidate, the completeness verdicts and the predicted cost)."""
+    periods, groups, every scored candidate, the completeness verdicts and the predicted cost).
+    ``max_single_move_bits``, ``max_macro_bits``: rule 5's caps (log2 cosets) on a learned rung solved with single
+    moves, and with macros. ``max_mixing``: rule 5's cap on the random actions a learned rung's walks need to mix."""
     log = log or (lambda msg: print(msg, flush=True))
     quiet = lambda _msg: None  # noqa: E731
     cost = model.word_cost                          # len(w) unless the puzzle's moves have costs
@@ -374,10 +398,29 @@ def propose_ladder(model: PointModel, structure: Structure, radius: int = 6, tab
             kept.append(f)
         return kept
 
-    def describe(c: Candidate) -> str:
+    def over_cap(c: Candidate, single: bool) -> bool:
+        """Rule 5: a learned rung larger than the cap for its kind of action (single moves or macros), or whose
+        walks mix slower than ``max_mixing``."""
+        if c.exact:
+            return False
+        slow = max_mixing is not None and c.mixing is not None and c.mixing > max_mixing
+        return slow or c.bits > (max_single_move_bits if single else max_macro_bits)
+
+    def measure_mixing(q: Quotient) -> int:
+        from core.autotrain import match_curve, mixing_length
+        from core.davi import default_device
+        from core.quotient import TorchQuotient
+        return mixing_length(match_curve(TorchQuotient(q, default_device()), n_walks=1024))
+
+    def describe(c: Candidate, single: bool = False) -> str:
         size = f"{c.cosets:,}" if c.exact else f"~2^{c.bits:.1f}"
         macros = f"none within {2 * radius}" if math.isinf(c.macro_len) else f"{c.macro_len:.1f} ({c.n_macros:,} words)"
-        return f"{c.name:24s} cosets {size:>14s}  bits {c.bits:5.1f}  macros left: {macros:26s} score {c.score:5.2f}"
+        mix = "" if c.mixing is None else f"  mixes in {c.mixing}"
+        slow = max_mixing is not None and c.mixing is not None and c.mixing > max_mixing
+        cap = ("  [mixes too slowly]" if slow else f"  [over the {'single-move' if single else 'macro'} cap]") \
+            if over_cap(c, single) else ""
+        cap = mix + cap
+        return f"{c.name:24s} cosets {size:>14s}  bits {c.bits:5.1f}  macros left: {macros:26s} score {c.score:5.2f}{cap}"
 
     # -- rules 1 and 2: order the kinds of piece ----------------------------------------------------------
     periods = generator_periods(model, structure)
@@ -497,16 +540,29 @@ def propose_ladder(model: PointModel, structure: Structure, radius: int = 6, tab
             scored.append(Candidate(fspecs, name, bits, exact, len(t) if exact else None,
                                     float(np.mean(lens)) if lens else math.inf, len(left), whole=whole,
                                     n_actions=len(actions), mean_cost=float(actions.costs.mean()),
+                                    mixing=measure_mixing(q) if (max_mixing is not None and not exact) else None,
                                     quotient=q, table=t if exact else None))
         scored.sort(key=lambda c: (-c.score, -c.bits))
-        best = scored[0]
+        single = max(map(len, pool)) == 1              # this rung's actions are the single moves
+        # rule 5: under the cap, and able to finish its kind of piece: a rung that leaves part of a kind unsolved
+        # (a multiset of a twisting piece, say) must leave macros within 2R for the rest, or no later rung can
+        # solve it (the Pentultimate's corners: no word of up to 12 moves twists them with the multiset fixed)
+        group_full = {(o, "full") for o in group}
+        fits = [c for c in scored if not over_cap(c, single)
+                and (not math.isinf(c.macro_len) or group_full <= set(c.features))]
+        if not fits:
+            if any(over_cap(c, single) for c in scored):
+                log(f"orbits {group}: rule 5's cap cannot be met (no smaller rung leaves macros within {2 * radius} "
+                    "moves to finish this kind of piece): the uncapped choice is kept")
+            fits = scored
+        best = fits[0]
         if best.score == 0.0:                          # nothing leaves short macros: the largest whole candidate
-            wholes = [c for c in scored if c.whole] or [c for c in scored if c.features[0][1] == "full"] or scored
+            wholes = [c for c in fits if c.whole] or [c for c in fits if c.features[0][1] == "full"] or fits
             best = max(wholes, key=lambda c: c.bits)
         log(f"orbits {group}, {len(fixed)} feature(s) fixed, {len(pool):,} allowed moves of length "
             f"{min(map(len, pool))}..{max(map(len, pool))}:")
         for c in scored:
-            log(f"    {describe(c)}{'  <- chosen' if c is best else ''}")
+            log(f"    {describe(c, single)}{'  <- chosen' if c is best else ''}")
         report["steps"].append({"group": group, "candidates": scored, "chosen": best.name})
         for c in scored:
             if c is not best:
@@ -530,7 +586,8 @@ def propose_ladder(model: PointModel, structure: Structure, radius: int = 6, tab
             "once those are solved): they join the first rung, and the other rungs are chosen again")
         return propose_ladder(model, structure, radius, table_budget, n_shortest, max_actions, bundle, merge,
                               pool_cap, max_pairs, open_sample, log, _first=list(dict.fromkeys(list(_first) + loose)),
-                              _depth=_depth + 1)
+                              _depth=_depth + 1, max_single_move_bits=max_single_move_bits,
+                              max_macro_bits=max_macro_bits, max_mixing=max_mixing)
     if loose:
         feats = [(o, "full") for o in loose]
         q = Quotient([structure.feature(*fs) for fs in feats], prim)

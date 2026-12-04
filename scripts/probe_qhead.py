@@ -67,7 +67,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core.acceptance import AcceptanceConfig, deep_scrambles, solve_time_limit  # noqa: E402
 from core.ladder import Ladder  # noqa: E402
 from core.perm_model import build_point_model  # noqa: E402
-from core.search_schedule import SearchTimeout  # noqa: E402
 from core.structure import analyse  # noqa: E402
 from core.token_net import TokenNet, TokenNetConfig, TokenValue  # noqa: E402
 from core.token_q import cosine_factor, rank_loss  # noqa: E402
@@ -81,120 +80,18 @@ RUNG_KEYS = False          # set by --rung-keys
 BUDGET = None              # set by --budget
 
 
-def log(msg: str) -> None:
-    print(msg, flush=True)
-
-
-class Recorder:
-    """A value function that also keeps a random share of the states it is asked to value (search-visited states).
-
-    The cap is per phase (``cap`` / number of phases each), so a search that values a million children a step in an
-    early phase does not fill it before reaching the later ones."""
-
-    def __init__(self, fn, keep: float, cap: int, phase=None, n_phases: int = 1) -> None:
-        self.fn, self.keep, self.phase = fn, keep, phase
-        self.per = max(1, cap // max(1, n_phases)) if phase is not None else cap
-        self.rows: dict[int, list[torch.Tensor]] = {}
-        self.n: dict[int, int] = {}
-
-    def __call__(self, states: torch.Tensor) -> torch.Tensor:
-        if states.shape[0]:
-            pick = torch.rand(states.shape[0], device=states.device) < self.keep
-            if bool(pick.any()):
-                kept = states[pick]
-                ph = self.phase(kept) if self.phase is not None else torch.zeros(kept.shape[0], dtype=torch.long,
-                                                                                device=kept.device)
-                for k in torch.unique(ph).tolist():
-                    room = self.per - self.n.get(k, 0)
-                    if room > 0:
-                        rows = kept[ph == k][:room].clone()
-                        self.rows.setdefault(k, []).append(rows)
-                        self.n[k] = self.n.get(k, 0) + rows.shape[0]
-        return self.fn(states)
-
-    def states(self) -> torch.Tensor:
-        parts = [torch.cat(v) for v in self.rows.values() if v]
-        return torch.cat(parts) if parts else torch.empty(0)
-
-
-def chunked(fn, states: torch.Tensor, chunk: int = 1 << 18) -> torch.Tensor:
-    return torch.cat([fn(states[s:s + chunk]) for s in range(0, states.shape[0], chunk)])
-
-
-@torch.no_grad()
-def label(tp: TorchPair, teacher, states: torch.Tensor, children: int = 1 << 21) -> dict:
-    """Per phase k: (states, V_T, Q_T (n_k, A_k))."""
-    ph = tp.phase(states)
-    v = chunked(teacher, states)
-    out = {}
-    for k in range(tp.K):
-        rows = torch.nonzero(ph == k).reshape(-1)
-        if rows.numel() == 0:
-            continue
-        n_act = tp.ids[k].shape[0]
-        step = max(1, children // n_act)
-        qs = []
-        for s in range(0, rows.numel(), step):
-            r = rows[s:s + step]
-            kids = tp.step_all_phase(states[r], k)
-            qs.append(tp.costs[k][None, :] + teacher(kids.reshape(-1, kids.shape[-1])).reshape(r.numel(), n_act))
-        out[k] = (states[rows], v[rows], torch.cat(qs))
-    return out
-
-
-def merge(a: dict, b: dict) -> dict:
-    out = dict(a)
-    for k, (s, v, q) in b.items():
-        out[k] = (torch.cat([out[k][0], s]), torch.cat([out[k][1], v]), torch.cat([out[k][2], q])) if k in out else (s, v, q)
-    return out
+# Labels, search-visited states, diagnostics and searches live in core/distill.py, shared with
+# scripts/distil_multi.py; these wrappers keep this script's own calls.
+from core import distill  # noqa: E402
+from core.distill import Paused, Recorder, chunked, diagnostics, label, log, merge  # noqa: E402,F401
 
 
 def search_states(tp, teacher, puzzle, seed: int, n_scrambles: int, keep: float, cap: int, width: int,
                   max_steps: int, time_limit: float) -> torch.Tensor:
     """States the teacher's search values on ``n_scrambles`` deep scrambles of seed ``seed``."""
-    rec = Recorder(teacher, keep, cap, phase=tp.phase, n_phases=tp.K)
-    for _depth, moves in deep_scrambles(AcceptanceConfig(n_states=n_scrambles, seed=seed), puzzle.num_moves):
-        start = tp.pair_from_visible(puzzle.apply_word(puzzle.goal, moves))
-        try:
-            phased_beam_search(tp, rec, start, width=width, weight=0.3, max_steps=max_steps,
-                               deadline=time.time() + time_limit, rung_keys=RUNG_KEYS, budget=BUDGET)
-        except SearchTimeout:
-            pass
-    return rec.states()
-
-
-@torch.no_grad()
-def diagnostics(tp: TorchPair, tv: TokenValue, pools: dict, n_max: int, top: int = 8, children: bool = True) -> dict:
-    """The metrics of the module docstring per phase; ``children=False`` skips the costly V on every child."""
-    out = {}
-    for k, (states, _v, qt_all) in pools.items():
-        n = min(states.shape[0], n_max)
-        s, qt = states[:n], qt_all[:n]
-        tv.net.eval()
-        heads = [("q_head", torch.cat([tv.q_values(s[i:i + 512], k)[0] for i in range(0, n, 512)]))]
-        if children:                                    # in chunks of parents: 2,000 x 192 children at once ran out
-            qv = []                                     # of GPU memory beside the training pools
-            for i in range(0, n, 256):
-                kids = tp.step_all_phase(s[i:i + 256], k)
-                qv.append(tp.costs[k][None, :] + tv.value(kids.reshape(-1, kids.shape[-1])).reshape(kids.shape[0], -1))
-            heads.append(("v_children", torch.cat(qv)))
-        best_t = qt.argmin(1)
-        row = {"states": n, "actions": int(qt.shape[1])}
-        for name, q in heads:
-            centred = (q - q.mean(1, keepdim=True)) - (qt - qt.mean(1, keepdim=True))
-            pick = q.argmin(1)
-            regret = qt.gather(1, pick[:, None]).squeeze(1) - qt.min(1).values
-            kk = min(top, q.shape[1])
-            recall = (torch.topk(q, kk, dim=1, largest=False).indices == best_t[:, None]).any(1).float()
-            row[name] = {"centred_rms": float(centred.pow(2).mean().sqrt()),
-                         "abs_rms": float((q - qt).pow(2).mean().sqrt()),
-                         "regret": float(regret.mean()), f"recall@{top}": float(recall.mean())}
-        out[int(k)] = row
-    return out
-
-
-class Paused(Exception):
-    """The pause file was found: the run saves and exits, to continue when started again."""
+    starts = [tp.pair_from_visible(puzzle.apply_word(puzzle.goal, moves))
+              for _depth, moves in deep_scrambles(AcceptanceConfig(n_states=n_scrambles, seed=seed), puzzle.num_moves)]
+    return distill.search_states(tp, teacher, starts, keep, cap, width, max_steps, time_limit, RUNG_KEYS, BUDGET)
 
 
 def run_searches(name, tp, value_fn, child_score, rerank, puzzle, ladder, wp, notation, scrambles, width,
@@ -202,41 +99,16 @@ def run_searches(name, tp, value_fn, child_score, rerank, puzzle, ladder, wp, no
     """``rows`` holds the states already searched (resumed); ``save(rows)`` is called after each new one, and
     ``pause()`` before it, which raises ``Paused`` when the run is to stop."""
     metric = notation.metrics[0][0]
-    rows = list(rows or [])
-    for _depth, moves in scrambles[len(rows):]:
-        if pause is not None:
-            pause()
-        vis = puzzle.apply_word(puzzle.goal, moves)
-        start = tp.pair_from_visible(vis)
-        t0 = time.time()
-        try:
-            found = phased_beam_search(tp, value_fn, start, width=width, weight=0.3, max_steps=max_steps,
-                                       deadline=t0 + time_limit, child_score=child_score, rerank=rerank,
-                                       rung_keys=RUNG_KEYS, budget=BUDGET)
-        except SearchTimeout:
-            found = None
-        seconds = time.time() - t0
-        if found is None:
-            rows.append({"solved": False, "seconds": seconds})
-            if save is not None:
-                save(rows)
-            continue
-        acts, cost = found
+
+    def check(vis: np.ndarray, acts: list[int]) -> int:
         word = ladder.alg.simplify(ladder.alg.concat(*[wp.actions.words[a] for a in acts]))
         if not np.array_equal(puzzle.apply_word(vis, list(word)), puzzle.goal):
             raise AssertionError(f"{name}: a solution does not reach the goal on the simulator")
-        rows.append({"solved": True, "cost": float(cost), "length": int(notation.lengths(word)[metric]),
-                     "seconds": seconds})
-        if save is not None:
-            save(rows)
-    ok = [r for r in rows if r["solved"]]
-    res = {"name": name, "width": width, "rerank": rerank, "solved": len(ok), "n": len(rows),
-           "mean_length": float(np.mean([r["length"] for r in ok])) if ok else None,
-           "mean_cost": float(np.mean([r["cost"] for r in ok])) if ok else None,
-           "seconds_per_state": float(np.mean([r["seconds"] for r in rows])), "rows": rows}
-    log(f"  {name:22s} width {width:5d}: solved {res['solved']}/{res['n']}, mean {res['mean_length']} {metric}, "
-        f"cost {res['mean_cost']}, {res['seconds_per_state']:.1f} s per state")
-    return res
+        return int(notation.lengths(word)[metric])
+
+    cases = [puzzle.apply_word(puzzle.goal, moves) for _depth, moves in scrambles]
+    return distill.run_searches(name, tp, value_fn, child_score, rerank, cases, check, width, max_steps, time_limit,
+                                RUNG_KEYS, BUDGET, rows=rows, save=save, pause=pause, metric=metric)
 
 
 def main() -> None:

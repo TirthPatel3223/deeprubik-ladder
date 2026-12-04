@@ -24,6 +24,7 @@ physical solution is replayed with every move's legality checked.
 from __future__ import annotations
 
 import json
+import math
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -43,10 +44,15 @@ from core.structure import analyse
 
 @dataclass
 class AutoConfig:
-    ladder: str = "auto"                  # "auto" (designed here) or the name of a registered ladder
+    ladder: str = "auto"                  # "auto" (designed here), "subgroup" (rule 6) or a registered ladder's name
+    subgroup_basis: str = "moves"         # rule 6: lattice generators, "moves" or "slices"
     radius: int = 7                       # meet-in-the-middle radius of the build
     propose_radius: int = 6               # ... and of the ladder design
     table_budget: int = 10_000_000        # largest coset count the design gives an exact table
+    max_single_move_bits: float | None = None   # the design's rule 5: cap (log2 cosets) on a learned rung solved
+                                                # with single moves (core/discover.py); None: no cap
+    max_macro_rung_bits: float | None = None    # ... and on a learned rung solved with macros
+    max_rung_mixing: int | None = None          # ... and on the random actions a learned rung's walks need to mix
     repair_rounds: int = 2
     repair_minutes: float = 60.0          # training per failing rung and repair round
     stop_after: str | None = None         # "build": design and build the ladder (macros, phases, exact tables), train
@@ -72,7 +78,7 @@ def _tee(log: Callable[[str], None] | None, path: Path) -> Callable[[str], None]
 def _design(entry, model, structure, out: Path, cfg: AutoConfig, log) -> list[RungSpec]:
     """The rung specification, from ladder.json if a previous run wrote one for this puzzle and source."""
     path = out / "ladder.json"
-    source = "auto" if cfg.ladder == "auto" else f"registered:{cfg.ladder}"
+    source = cfg.ladder if cfg.ladder in ("auto", "subgroup") else f"registered:{cfg.ladder}"
     fp = puzzle_fingerprint(model.puzzle)
     if path.exists():
         saved = json.loads(path.read_text())
@@ -84,7 +90,23 @@ def _design(entry, model, structure, out: Path, cfg: AutoConfig, log) -> list[Ru
         from core.discover import propose_ladder
 
         log(f"ladder: designing it from the move tables (meet in the middle to radius {cfg.propose_radius})")
-        specs, _ = propose_ladder(model, structure, radius=cfg.propose_radius, table_budget=cfg.table_budget, log=log)
+        cap = math.inf if cfg.max_single_move_bits is None else float(cfg.max_single_move_bits)
+        mcap = math.inf if cfg.max_macro_rung_bits is None else float(cfg.max_macro_rung_bits)
+        if not math.isinf(cap):
+            log(f"ladder: rule 5, a learned rung on single moves has at most 2^{cap:g} cosets")
+        if not math.isinf(mcap):
+            log(f"ladder: rule 5, a learned rung on macros has at most 2^{mcap:g} cosets")
+        if cfg.max_rung_mixing is not None:
+            log(f"ladder: rule 5, a learned rung's walks mix in at most {cfg.max_rung_mixing} actions")
+        specs, _ = propose_ladder(model, structure, radius=cfg.propose_radius, table_budget=cfg.table_budget, log=log,
+                                  max_single_move_bits=cap, max_macro_bits=mcap, max_mixing=cfg.max_rung_mixing)
+    elif cfg.ladder == "subgroup":
+        from core.subgroup_chain import design_exact_chain
+
+        log("ladder: rule 6, a chain of move-restricted subgroups with exact coset goals (core/subgroup_chain.py)")
+        cap = 64.0 if cfg.max_single_move_bits is None else float(cfg.max_single_move_bits)
+        specs, _, _ = design_exact_chain(model, structure, out, basis=cfg.subgroup_basis, max_learned_bits=cap,
+                                         table_budget=cfg.table_budget, log=log)
     else:
         ladders = entry.ladders()
         if cfg.ladder not in ladders:
@@ -179,7 +201,7 @@ def run_auto(entry, out_dir: str | Path | None = None, cfg: AutoConfig | None = 
 
     def set_spec(i: int, spec: RungSpec) -> Ladder:
         specs[i] = spec
-        _save_design(out / "ladder.json", entry, puzzle_fingerprint(puzzle), "auto" if cfg.ladder == "auto"
+        _save_design(out / "ladder.json", entry, puzzle_fingerprint(puzzle), cfg.ladder if cfg.ladder in ("auto", "subgroup")
                      else f"registered:{cfg.ladder}", cfg.radius, specs)
         return make()
 

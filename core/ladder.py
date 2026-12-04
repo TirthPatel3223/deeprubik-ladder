@@ -79,6 +79,11 @@ class RungSpec:
     max_bridges: int = 256               # ... and how many of them to keep when they leave the cheap moves' subgroup
     max_states: int = 60_000_000         # table mode: give up beyond this many cosets
     pool_cap: int = 200_000              # candidates read: the shortest this many, plus the longest (the witnesses)
+    # A subgroup rung (core/subgroup_chain.py): ``classes`` is the coset class of every point and the features are
+    # (orbit, "coset"); ``action_words`` are the rung's actions as given (no harvesting).
+    classes: list[int] | None = None
+    action_words: list[list[int]] | None = None
+    bits: float | None = None            # log2 of the rung's coset count, when the design knows it exactly
 
 
 def specs_to_json(specs: Sequence[RungSpec]) -> list[dict]:
@@ -173,6 +178,8 @@ class Ladder:
             feats = [feature_key(fs) for fs in spec.features]
             actions = digest("actions", pool, i, feats, spec.max_actions, spec.max_cost, spec.check_sample,
                              spec.check_witnesses, spec.check_candidates, spec.max_bridges, spec.pool_cap)
+            if spec.classes is not None or spec.action_words is not None:
+                actions = digest(actions, spec.classes, spec.action_words)
             table = digest("table", actions, spec.max_states) if spec.mode == "table" else None
             # The next pool uses this rung's actions only through the Schreier words of its table.
             nxt = digest("pool", pool, i, feats, spec.mode, (actions, spec.schreier_cost) if spec.mode == "table" else None)
@@ -192,6 +199,8 @@ class Ladder:
 
     # -- features ----------------------------------------------------------------
     def _features(self, spec: RungSpec) -> list[Feature]:
+        if spec.classes is not None:
+            return [self.structure.class_feature(fs[0], spec.classes) for fs in spec.features]
         return [self.structure.feature(*fs) for fs in spec.features]
 
     def _fixes(self, features: Sequence[Feature], tables: np.ndarray) -> np.ndarray:
@@ -339,7 +348,12 @@ class Ladder:
             if saved is not None:
                 self.log(f"  {words_file.name} was built for other settings: set aside as {retire(words_file, stamp.get('actions')).name}")
                 saved = None
-            actions = self._select_actions(spec, feats, pool)
+            if spec.action_words is not None:
+                actions = ActionSet.from_words(model, [tuple(w) for w in spec.action_words])
+                self.log(f"  actions: the subgroup's {len(actions)} moves, costs "
+                         f"{int(actions.costs.min())}..{int(actions.costs.max())}")
+            else:
+                actions = self._select_actions(spec, feats, pool)
             self.log(f"  (selection took {time.time() - t0:.1f} s)")
 
         quotient = Quotient(feats, actions, name=spec.name)
@@ -383,7 +397,11 @@ class Ladder:
                      f"mean {rung.info['mean_cost']:.1f} moves")
 
         if next_pool is None:
-            next_pool = self._next_pool(i, spec, pool, fixed + feats, rung)
+            following = self.specs[i + 1:]
+            if spec.action_words is not None and all(s.action_words is not None for s in following):
+                next_pool = []                         # the later rungs bring their own actions: nothing to harvest
+            else:
+                next_pool = self._next_pool(i, spec, pool, fixed + feats, rung)
         if words_file is not None and not legacy and (saved is None or stamp != {"actions": fp["actions"], "next_pool": fp["next_pool"]}):
             if words_file.exists():
                 retire(words_file, stamp.get("actions"))
