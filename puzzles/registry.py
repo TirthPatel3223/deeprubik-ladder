@@ -123,6 +123,14 @@ def _curvy_notation(name: str) -> Callable[[WordAlgebra], Notation]:
     return notation
 
 
+def _curvy_plus_home_build() -> GatherPuzzle:
+    """The Curvy Copter Plus's home-shape puzzle (``puzzles/curvy/plus_home.py``): the cube-shape states, with the
+    half turns and the jumbling loops found from a ball of shapes as its moves, each costing its physical word.
+    Its shape rung is learned (``scripts/train_curvy_shape.py``); ``puzzles/curvy/plus_solver.py`` joins the two."""
+    from puzzles.curvy.plus_home import load_home_puzzle
+    return load_home_puzzle()[0]
+
+
 PUZZLES: dict[str, PuzzleEntry] = {
     "maltese": PuzzleEntry("maltese", "Maltese Gear Cube", _maltese_build, _maltese_ladders, _maltese_notation,
                            legacy_cache=True),
@@ -139,6 +147,8 @@ PUZZLES: dict[str, PuzzleEntry] = {
                                 _curvy_notation("curvy_copter"), default_ladder="auto"),
     "curvy_copter_plus": PuzzleEntry("curvy_copter_plus", "Curvy Copter Plus", _curvy_build("curvy_copter_plus"),
                                      lambda: {}, _curvy_notation("curvy_copter_plus"), default_ladder="auto"),
+    "curvy_copter_plus_home": PuzzleEntry("curvy_copter_plus_home", "Curvy Copter Plus, cube-shape states",
+                                          _curvy_plus_home_build, lambda: {}, PlainNotation, default_ladder="auto"),
 }
 
 

@@ -50,7 +50,7 @@ class LadderTeacher:
                 self.kinds.append("network")
             else:
                 raise ValueError(f"rung {rung.spec.name} has neither a table nor a trained value network")
-        self.misses = 0                   # table lookups that found no row (a state outside the rung's table)
+        self._misses = torch.zeros((), dtype=torch.int64, device=tw.device)    # read through ``misses``
         cfg = sampler.cfg
         mixed = []
         for k in range(tw.K):
@@ -61,6 +61,18 @@ class LadderTeacher:
         log("teacher: " + ", ".join(f"{p.name} {kind} (mixed {mj:.1f})"
                                     for p, kind, mj in zip(tw.wp.phases, self.kinds, self.mixed)))
 
+    SELECT_ALL = 1 << 16     # up to this many states, ``value`` values every rung on every state (no wait, below)
+
+    @property
+    def misses(self) -> int:
+        """Table lookups that found no row (a state outside the rung's table). Counted on the GPU and read only here, so
+        that valuing states never makes the CPU wait for the GPU."""
+        return int(self._misses)
+
+    @misses.setter
+    def misses(self, n: int) -> None:
+        self._misses = torch.full((), int(n), dtype=torch.int64, device=self.tw.device)
+
     def set_mixed(self, mixed) -> None:
         """Use these m_j (e.g. a resumed run's own, so its targets do not move by the sampling noise)."""
         self.mixed = [float(x) for x in mixed]
@@ -68,8 +80,9 @@ class LadderTeacher:
         self.tail = torch.flip(torch.cumsum(torch.flip(m, [0]), 0), [0]) - m          # sum of m_j over j > k
 
     @torch.no_grad()
-    def rung_value(self, k: int, states: torch.Tensor) -> torch.Tensor:
-        """h_k of whole states (N, >= S), from rung k's slots; 0 where rung k is solved."""
+    def rung_value(self, k: int, states: torch.Tensor, count: torch.Tensor | None = None) -> torch.Tensor:
+        """h_k of whole states (N, >= S), from rung k's slots; 0 where rung k is solved. ``count`` (N,) bool: only
+        those states' table misses are counted (the others are valued but not used)."""
         a, b = self.tw.ranges[k]
         x = states[:, a:b].contiguous()
         out = []
@@ -80,7 +93,8 @@ class LadderTeacher:
                 key = tq.pack(part)
                 pos = torch.searchsorted(keys, key).clamp_(max=keys.shape[0] - 1)
                 found = keys[pos] == key
-                self.misses += int((~found).sum())
+                miss = ~found if count is None else ~found & count[i:i + self.chunk]
+                self._misses += miss.sum()
                 out.append(torch.where(found, dist[pos], dist.max()))
             else:
                 out.append(self._parts[k][0].value(part).float())
@@ -92,6 +106,14 @@ class LadderTeacher:
         s = states[:, :self.tw.n_slots]
         ph = self.tw.phase(s)
         out = torch.zeros(s.shape[0], dtype=torch.float32, device=s.device)
+        if s.shape[0] <= self.SELECT_ALL:
+            # A training batch: every rung's value on every state, each state keeping its own rung's. The same values
+            # as below, without finding each phase's rows first, which makes the CPU wait for the GPU once a phase
+            # (2026-12-08: 28 waits in each step of the multi-puzzle student). The extra work is small at this size.
+            for k in range(self.tw.K):
+                here = ph == k
+                out = torch.where(here, self.rung_value(k, s, here) + self.tail[k], out)
+            return out
         for k in range(self.tw.K):
             rows = torch.nonzero(ph == k).reshape(-1)
             if rows.numel():

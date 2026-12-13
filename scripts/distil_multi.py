@@ -10,7 +10,38 @@ teacher: its ladder (tables + rung networks, core/ladder_teacher.py), an exact t
 
 **Training** is the Maltese V-only recipe (scripts/probe_qhead.py --no-q), shared by every puzzle:
 - per puzzle, a pool of stratified walk states (core.whole.PhaseSampler) plus the states its teacher's own search
-  visits on 4 scrambles (seed 11), labelled with V_T, its best child and that child's V_T; relabelled every round;
+  visits on 4 scrambles (seed 11), labelled with V_T, its best child and that child's V_T; relabelled every round.
+  The teacher's states are collected once, when the run starts, and kept in <tag>.resume.pt. Each phase takes the
+  first states that arrive, which on David's Gear all came from the first scramble;
+- ``--search-pool both`` (off by default): the teacher's states are shared equally among the 4 scrambles and sampled
+  over the whole of each search (a resumed run collects them again), and every round the **network being trained**
+  searches fresh scrambles (beam ``--student-width``, at most ``--student-seconds`` per puzzle). The states its search
+  keeps are labelled by the teacher, and ``--student-share`` of the pool states trained on are drawn from them
+  (DAgger: the learner chooses the states, the teacher labels them). The searches count as training time. Each
+  round logs, and keeps in the progress file, the student's V minus the teacher's on its new search states.
+  ``--student-search q`` searches with the Q head instead (it picks the children, V cuts them: far cheaper, so a wide
+  beam fits), and ``--keep-teacher-states`` leaves a resumed run's teacher states as they are;
+- ``--search-pool frontier`` (off by default; docs/search_distribution.md): the teacher's states as with ``both``, and
+  every round, once ``--student-start`` minutes are trained, the network being trained runs its own search (the fast
+  one with ``--student-search q``: the Q head shortlists, V cuts) on fresh scrambles of each ``--student-puzzles``
+  puzzle, for that puzzle's ``--student-budget`` seconds, each search at most ``--student-search-seconds``. At every
+  step it records ``--student-per-step`` kept states, one random child of each (unselected: the region the search
+  chooses from) and as many of the states it valued (the shortlist). They go into the puzzle's **replay buffer**, the
+  last ``--own-buffer`` states, kept over rounds (DAgger aggregates; one round's states alone did not help,
+  2026-12-07) and saved with the run. Each round ``--own-pool`` of them are labelled by the teacher (V_T, and Q_T of
+  every action) and, once the buffer holds ``--own-min``, take ``--student-share`` of the puzzle's pool draws, for
+  V and the Q head alike. Before training on a round's new states, the log gives per phase the student's V minus
+  the teacher's on the kept, shortlisted and unselected states, and how much of a kept state's error its child
+  shares (the measures of docs/search_distribution.md);
+- ``--q-weight W`` (off by default) also trains the Q head (one pass over a parent estimates every child), jointly
+  with V: on the pool states of each micro-batch, from the same encoder pass, against the teacher's value of every
+  child (``q_loss``: Huber on the centred and, at half weight, the absolute Q, and the listwise ranking loss at 0.2,
+  as scripts/probe_qhead.py). The labels cost nothing extra. Diagnostics then report the Q head's regret beside V's;
+- ``--dec-layers N`` gives the Q head the action decoder (group 3 of docs/universal_network.md) in place of the MLP
+  advantage head. From an ``--init`` network without one, every trained tensor loads, the decoder's start fresh and
+  A(s,a) starts at 0 (``init_from``); ``--new-lr-mult`` sets their learning rate against the rest, and
+  ``--init-buffer`` carries over a frontier run's replay buffers and the teacher's search states (step 2 of
+  docs/search_distribution.md);
 - each step fits V on ``--v-batch`` states: half pool states, half a child of a pool state (the teacher's best one in
   four times, else a random legal action), Huber loss on r = V - H in the puzzle's own cost units (``tp.scale``);
 - **gradient accumulation**: a step is several micro-batches whose sizes add up to ``--v-batch`` (2,048 as in the
@@ -19,7 +50,15 @@ teacher: its ladder (tables + rung networks, core/ladder_teacher.py), an exact t
 - the puzzle of each micro-batch is drawn by weight: uniform at first, then by progress after each periodic screen
   (the share not solved plus the excess length over the teacher on the states both solved, between ``--floor`` and
   ``--weight-cap``), so no puzzle is starved or forgotten and none takes most of the training. A gate screen's few
-  states do not change the weights; a resumed run recomputes them from the last periodic screen by these rules;
+  states do not change the weights; a resumed run recomputes them from the last periodic screen by these rules.
+  Caveat: a puzzle of few piece tokens fills a whole step in one draw (at 80k micro-tokens, any of 39 tokens or
+  fewer), so the states each puzzle gets are not its weight (pilot 2, 28% each: 3x3x3 36%, David's Gear 31%,
+  Tangram Extreme 16%) and most steps hold one puzzle. ``--mix quota`` gives every step each puzzle's share of
+  the states instead (tiny shares join a step with ``--min-micro`` states, by chance in proportion);
+- ``--steer regret`` (no search): after every diagnostic, puzzle *and rung* weights from each rung's held-out
+  regret above a reference run's (``--ref-progress``, e.g. pilot 1) or above its own best so far, less
+  ``--regret-noise``; ``--uniform-share`` of the training is spread as pilot 1 did (``steer_weights``). The pool
+  states of a puzzle are then drawn per phase by its rung weights (``pool_rows``);
 - learning rate 5e-4 with a 300-step warm-up and cosine decay to 5% over ``--minutes``.
 
 **Measuring**:
@@ -44,7 +83,8 @@ teacher: its ladder (tables + rung networks, core/ladder_teacher.py), an exact t
   warm-up between drops. A fixed clock fits no puzzle set: the Maltese specialist needed 382 min, Tangram Extreme
   and the 15-puzzle were done well inside 60.
 
-**Pausing**: <tag>.pause saves and exits; running the same command again continues (``--fresh`` starts over);
+**Pausing**: <tag>.pause saves and exits, as does reaching ``--pause-at`` minutes of training (the learning-rate
+schedule still runs over ``--minutes``); running the same command again continues (``--fresh`` starts over);
 <tag>.stop ends the training early and runs the final screens. A round's checkpoint (<tag>.pt and <tag>.resume.pt) is
 written every ``--round-minutes``. Everything goes to ``--out``/<tag>.* (default data/universal/multi).
 """
@@ -65,12 +105,13 @@ import torch.nn.functional as F
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from core.distill import Paused, diagnostics, label, log, run_searches, search_states  # noqa: E402
+from core.distill import (Paused, beam_states, diagnostics, frontier_states, label, log, run_searches,  # noqa: E402
+                          search_states)
 from core import teacher_check  # noqa: E402
 from core.token_multi import (STUDENT_CONFIG, corpus_distil_task, registry_distil_task, tables_distil_task,  # noqa: E402
                               tile_distil_task)
 from core.token_net import TokenNet, TokenNetConfig, TokenValue  # noqa: E402
-from core.token_q import cosine_factor  # noqa: E402
+from core.token_q import cosine_factor, rank_loss  # noqa: E402
 
 # name -> (family, loader(device, log)). The training set of the plan of 2026-11-30, and the held-out puzzle.
 TASKS = {
@@ -106,6 +147,9 @@ SETS = {
 }
 SEARCH_BUDGET = {"maltese": 250.0}      # children per beam state per step, as the Maltese evaluation ran
 CHILD_BEST_SHARE = 0.25                 # the Maltese recipe: the teacher's best child one time in four
+STUDENT_SEED = 1_000_000                # + the step: the student's scrambles, apart from seeds 1, 7 and 11
+Q_RANK_WEIGHT, Q_RANK_TAU = 0.2, 0.15   # the ranking loss and its temperature (x the phase's mean move cost)
+Q_CHILDREN = 1 << 17                    # most Q outputs (parents x actions) of one phase in a micro-batch
 
 
 def parse_tasks(text: str) -> list[str]:
@@ -164,61 +208,382 @@ def row_weight(stats: dict, floor: float, cap: float) -> float:
     return puzzle_weight(unsolved, None if (m is None or not t) else max(0.0, m / t - 1.0), floor, cap)
 
 
-def make_pool(task, n: int, extra: torch.Tensor | None) -> dict:
+def mean_regrets(diags: list[dict], window: int) -> dict:
+    """Each puzzle's and phase's held-out regret, averaged over the last ``window`` diagnostics that measured it:
+    puzzle -> phase (str) -> regret."""
+    out: dict = {}
+    for row in diags[-window:]:
+        for name, phases in row["tasks"].items():
+            for k, v in phases.items():
+                if v.get("regret") is not None:
+                    out.setdefault(name, {}).setdefault(k, []).append(float(v["regret"]))
+    return {name: {k: float(np.mean(v)) for k, v in phases.items()} for name, phases in out.items()}
+
+
+def cap_shares(w: dict, cap: float) -> dict:
+    """Shares (summing to 1) with none above ``cap``: the excess goes to the others in proportion, until none is
+    over (``--weight-cap``: pilot 1's David's Gear took 59% from one screen)."""
+    w = dict(w)
+    for _ in range(len(w)):
+        over = {n for n, v in w.items() if v > cap + 1e-12}
+        if not over:
+            break
+        extra = sum(w[n] - cap for n in over)
+        rest = sum(v for n, v in w.items() if n not in over and v < cap)
+        for n in over:
+            w[n] = cap
+        for n in w:
+            if n not in over and w[n] < cap and rest > 0:
+                w[n] += extra * w[n] / rest
+    return w
+
+
+def steer_weights(diags: list[dict], ref: dict | None, names: list[str], depths: dict, uniform: float, noise: float,
+                  window: int, cap: float = 1.0) -> tuple[dict, dict, dict]:
+    """``--steer regret``: puzzle and rung sampling weights from the diagnostics, no search. Each rung's score is
+    the larger of its held-out regret (mean of the last ``window`` diagnostics) above its reference (``ref``, e.g.
+    pilot 1's final regrets; none: 0) and its rise over its own best mean so far (forgetting), less ``noise``,
+    clipped at 0 (RHO-LOSS / DoReMi: excess over what is achievable, not raw error, which would favour the
+    8-puzzle and the 2x2x2: high regret, yet solved at the teacher's length). ``1 - uniform`` of the training goes to the rungs in proportion to their scores; ``uniform`` is spread
+    as pilot 1 did (every puzzle equal, its rungs in proportion to their walk depths), which also feeds rungs with
+    no measurement. Returns (puzzle weights, rung weights per puzzle summing to 1, scores)."""
+    base = {}
+    for name in names:
+        d = np.asarray(depths[name], dtype=float)
+        for k in range(len(d)):
+            base[(name, k)] = float(d[k] / d.sum()) / len(names)
+    cur = mean_regrets(diags, window)
+    best: dict = {}
+    for i in range(1, len(diags) + 1):                   # each rung's best windowed mean so far
+        for name, phases in mean_regrets(diags[:i], window).items():
+            for k, v in phases.items():
+                best[(name, k)] = min(v, best.get((name, k), v))
+    scores = {}
+    for name in names:
+        for k in range(len(depths[name])):
+            c = cur.get(name, {}).get(str(k))
+            if c is None:
+                continue
+            r = (ref or {}).get(name, {}).get(str(k), 0.0)
+            excess = max(c - r, c - best.get((name, str(k)), c))
+            scores[(name, k)] = max(0.0, excess - noise)
+    total = sum(scores.values())
+    w = {a: uniform * b + ((1 - uniform) * scores.get(a, 0.0) / total if total > 0 else (1 - uniform) * b)
+         for a, b in base.items()}
+    puzzle = {n: sum(v for (m, _), v in w.items() if m == n) for n in names}
+    rungs = {n: np.asarray([w[(n, k)] for k in range(len(depths[n]))]) / puzzle[n] for n in names}
+    return cap_shares(puzzle, cap), rungs, scores
+
+
+def make_pool(task, n: int, extra: torch.Tensor | None, own: torch.Tensor | None = None,
+              own_share: float = 0.0, keep_q: bool = False) -> dict:
     """``n`` sampled states (plus ``extra``, the teacher's search states), with V_T, the teacher's best child
-    action and that child's V_T. Goal states are left out (they have no actions; V = 0 there by construction)."""
-    tp = task.tp
+    action and that child's V_T. Goal states are left out (they have no actions; V = 0 there by construction).
+
+    ``own``, the states the student's own search kept, are labelled the same way and put after the others, in rows
+    ``pool["own"]``; ``own_share`` of the pool states a batch draws then come from them (``pool_rows``).
+
+    ``keep_q`` also keeps Q_T of every child, in ``pool["q"]``: (phase, first row, end row, Q_T (rows, A_k))."""
     x = task.sampler.sample(n)
     if extra is not None and extra.numel():
         x = torch.cat([x, extra.to(x.device)])
+    pool = _labelled(task, x, keep_q)
+    ranges = list(pool["slices"])
+    if own is not None and own.numel() and own_share > 0:
+        mine = _labelled(task, own.to(x.device), keep_q)
+        a = pool["states"].shape[0]
+        for key in ("states", "v", "best", "best_v"):
+            pool[key] = torch.cat([pool[key], mine[key]])
+        if keep_q:
+            pool["q"] += [(k, a + lo, a + hi, q) for k, lo, hi, q in mine["q"]]
+        ranges += [(k, a + lo, a + hi) for k, lo, hi in mine["slices"]]
+        pool["own"], pool["own_share"] = (a, pool["states"].shape[0]), own_share
+    pool["row_phase"] = np.zeros(pool["states"].shape[0], dtype=np.int16)      # on the host: no GPU read to find it
+    for k, lo, hi in ranges:
+        pool["row_phase"][lo:hi] = k
+    return pool
+
+
+def _labelled(task, x: torch.Tensor, keep_q: bool = False) -> dict:
+    tp = task.tp
     lab = label(tp, task.teacher, x, children=1 << 20)
     parts = {"states": [], "v": [], "best": [], "best_v": []}
+    slices, start, q_all = [], 0, []
     for k, (s, v, q) in lab.items():
         a = q.argmin(1)
         parts["states"].append(s)
         parts["v"].append(v)
         parts["best"].append(tp.ids[k][a])
         parts["best_v"].append(q.gather(1, a[:, None]).squeeze(1) - tp.costs[k][a].float())
+        slices.append((k, start, start + s.shape[0]))
+        if keep_q:                                 # half precision: 0.06 moves at values below 128
+            q_all.append((k, start, start + s.shape[0], q.half()))
+        start += s.shape[0]
     pool = {key: torch.cat(val) for key, val in parts.items()}
+    pool["slices"] = slices                        # (phase, first row, end row): the pool is grouped by phase
+    if keep_q:
+        pool["q"] = q_all
     return pool
 
 
-def v_loss(task, tv: TokenValue, pool: dict, n: int) -> torch.Tensor:
-    """V's Huber loss on n states of one puzzle: half pool states, half a child of a pool state (module docstring)."""
+def student_states(task, tv: TokenValue, step: int, scrambles: int, width: int, seconds: float,
+                   cap: int, head: str = "v", rerank: int = 2) -> tuple[torch.Tensor, dict, str]:
+    """The states the student's own beam search keeps on this round's scrambles (``--search-pool both``), a record
+    and a log line: searches run and solved, and per phase the states and the student's mean V minus the teacher's on
+    them. The scrambles are new, so that gap is measured before the network has trained on any of these states.
+    ``head`` "v" values every child; "q" lets the Q head pick ``rerank`` x ``width`` children from their parents,
+    which V then values and cuts to ``width`` (``rerank`` 1: the Q head alone)."""
+    tp = task.tp
+    starts = [tp.pair_from_visible(v) for v in task.cases(STUDENT_SEED + step, scrambles)]
+    by_q = head == "q"
+    states, info = beam_states(tp, tv.value, starts, width, task.max_steps, seconds, cap, True,
+                               SEARCH_BUDGET.get(task.name), tv.child_score if by_q else None,
+                               rerank if by_q else 1)
+    phases, per = {}, []
+    if states.numel():
+        ph = tp.phase(states)
+        with torch.no_grad():
+            gap = tv.value(states) - task.teacher(states)
+        for k, p in enumerate(tp.wp.phases):
+            m = ph == k
+            if bool(m.any()):
+                phases[str(k)] = {"states": int(m.sum()), "gap": float(gap[m].mean())}
+                per.append(f"{p.name} {phases[str(k)]['states']} ({phases[str(k)]['gap']:+.1f})")
+    return states, {**info, "phases": phases}, (
+        f"{info['solved']}/{info['searched']} solved, {info['seconds']:.0f} s, {states.shape[0]} states; "
+        f"per phase, states (V - teacher): {', '.join(per) or 'none'}")
+
+
+@torch.no_grad()
+def frontier_round(task, tv: TokenValue, step: int, seconds: float, cap: float, width: int, per_step: int,
+                   head: str = "q", rerank: int = 2, scrambles: int = 48) -> tuple[torch.Tensor, dict, str]:
+    """``--search-pool frontier``: one round of the student's own searches of one puzzle (``frontier_states``), on
+    fresh scrambles (seed ``STUDENT_SEED`` + step). Returns the states for the replay buffer (kept, unselected
+    children and shortlist, on the CPU), a record and a log line. The record has, per phase (of the kept parent),
+    the student's V minus the teacher's on each set, measured before the network trains on any of them, and the
+    correlation between a kept state's gap and its unselected child's (near 1: the search sits in a region the
+    network misjudges as a whole; near 0: independent errors per state)."""
+    tp = task.tp
+    starts = [tp.pair_from_visible(v) for v in task.cases(STUDENT_SEED + step, scrambles)]
+    by_q = head == "q"
+    sets, info = frontier_states(tp, tv.value, starts, width, task.max_steps, seconds, cap, per_step, True,
+                                 SEARCH_BUDGET.get(task.name), tv.child_score if by_q else None,
+                                 rerank if by_q else 1)
+    gaps = {}
+    for key, x in sets.items():
+        gaps[key] = (tv.value(x) - task.teacher(x)) if x.numel() else torch.empty(0, device=tp.device)
+    phases, per = {}, []
+    if sets["kept"].numel():
+        ph = tp.phase(sets["kept"])
+        ph_short = tp.phase(sets["short"]) if sets["short"].numel() else None
+        for k, p in enumerate(tp.wp.phases):
+            m = ph == k
+            if not bool(m.any()):
+                continue
+            row = {"states": int(m.sum())}
+            for key in ("kept", "free"):
+                g = gaps[key][m]
+                row[key] = float(g.mean())
+                row[key + "_sd"] = float(g.std()) if g.numel() > 1 else 0.0
+            if ph_short is not None and bool((ph_short == k).any()):
+                row["short"] = float(gaps["short"][ph_short == k].mean())
+            if int(m.sum()) > 2:
+                a, b = gaps["kept"][m].double(), gaps["free"][m].double()
+                c = torch.corrcoef(torch.stack([a, b]))[0, 1]
+                row["corr"] = float(c) if bool(torch.isfinite(c)) else None
+            phases[str(k)] = row
+            per.append(f"{p.name} kept {row['kept']:+.1f} short {row.get('short', float('nan')):+.1f} "
+                       f"free {row['free']:+.1f} (sd {row['free_sd']:.1f}, corr {row.get('corr') or 0:.2f})")
+    states = torch.cat([x for x in sets.values() if x.numel()]) if any(x.numel() for x in sets.values()) \
+        else torch.empty(0, dtype=torch.uint8)
+    return states.cpu(), {**info, "states": int(states.shape[0]), "phases": phases}, (
+        f"{info['solved']}/{info['searched']} solved, {info['capped']} capped, {info['seconds']:.0f} s, "
+        f"{states.shape[0]} states; V - teacher per phase: {'; '.join(per) or 'none'}")
+
+
+def buffer_add(buf: torch.Tensor | None, new: torch.Tensor, size: int) -> torch.Tensor:
+    """The replay buffer after ``new`` states arrive: the last ``size`` states, oldest dropped first (CPU)."""
+    new = new.cpu()
+    if buf is None or not buf.numel():
+        return new[-size:].clone()
+    return torch.cat([buf, new])[-size:].clone()
+
+
+def buffer_sample(buf: torch.Tensor | None, n: int, dev) -> torch.Tensor | None:
+    """``n`` states of the buffer, uniformly without repeats (all of them if it holds fewer), on ``dev``."""
+    if buf is None or not buf.numel():
+        return None
+    idx = torch.randperm(buf.shape[0])[:n]
+    return buf[idx].to(dev)
+
+
+def parse_budget(text: str, names: list[str], default: float) -> dict[str, float]:
+    """``--student-budget`` "name:seconds,..." -> seconds per puzzle (others ``default``)."""
+    out = {n: default for n in names}
+    for part in [x.strip() for x in text.split(",") if x.strip()]:
+        n, sec = part.split(":")
+        if n not in out:
+            raise SystemExit(f"--student-budget: {n!r} is not one of the tasks")
+        out[n] = float(sec)
+    return out
+
+
+def to_dev(a: np.ndarray, dev) -> torch.Tensor:
+    """Host indices on ``dev`` without making the CPU wait for the GPU: copied from pinned memory, asynchronously. A
+    copy from ordinary memory first waits for everything queued on the GPU."""
+    t = torch.from_numpy(np.ascontiguousarray(a, dtype=np.int64))
+    return t.pin_memory().to(dev, non_blocking=True) if torch.device(dev).type == "cuda" else t.to(dev)
+
+
+def pool_rows(pool: dict, n: int, rung_w: np.ndarray | None, dev) -> torch.Tensor:
+    """``rows_host`` on ``dev``."""
+    return to_dev(rows_host(pool, n, rung_w), dev)
+
+
+def rows_host(pool: dict, n: int, rung_w: np.ndarray | None) -> np.ndarray:
+    """n row indices of a pool, drawn on the host (numpy's generator), so that what each row is (its phase,
+    ``pool["row_phase"]``) is known without reading the GPU: uniform over its rows, or (``rung_w``, one weight per
+    phase) so many from each phase's rows, shuffled (the first half of a batch are pool states, the second half
+    parents of children). With states of the student's own search (``pool["own"]``), ``own_share`` of the n are
+    drawn uniformly from those and the rest as above from the others. (Until 2026-12-08 they were drawn on the GPU;
+    finding their phases there made the CPU wait for the GPU dozens of times a step.)"""
+    own = pool.get("own")
+    if own is None:
+        return _draw_rows(pool, pool["states"].shape[0], n, rung_w)
+    a, b = own
+    k = int(round(n * pool["own_share"]))
+    idx = np.concatenate([_draw_rows(pool, a, n - k, rung_w), np.random.randint(a, b, k)])
+    return idx[np.random.permutation(idx.size)]
+
+
+def _draw_rows(pool: dict, m: int, n: int, rung_w: np.ndarray | None) -> np.ndarray:
+    """``rows_host`` among the first ``m`` rows (walk and teacher states)."""
+    if rung_w is None:
+        return np.random.randint(0, m, n)
+    sl = [(k, a, b) for k, a, b in pool["slices"] if b > a and k < len(rung_w) and rung_w[k] > 0]
+    if not sl:
+        return np.random.randint(0, m, n)
+    p = np.asarray([rung_w[k] for k, _, _ in sl], dtype=float)
+    counts = np.random.multinomial(n, p / p.sum())
+    idx = np.concatenate([np.random.randint(a, b, int(c)) for (_, a, b), c in zip(sl, counts) if c])
+    return idx[np.random.permutation(idx.size)]
+
+
+def cost_mean(tp, k: int) -> float:
+    """Phase k's mean action cost, read from the GPU once per puzzle (the ranking loss's temperature)."""
+    means = tp.__dict__.setdefault("_cost_means", {})
+    if k not in means:
+        means[k] = float(tp.costs[k].float().mean())
+    return means[k]
+
+
+def q_loss(task, tv: TokenValue, pool: dict, rows: np.ndarray, parents: torch.Tensor, encoded: tuple,
+           abs_weight: float = 0.5) -> torch.Tensor:
+    """The Q head's loss on ``parents`` (the pool rows ``rows``, host indices) against Q_T of every legal child, in the puzzle's
+    cost units: Huber on the centred Q (siblings against each other) and, at half weight, on the absolute Q, plus the
+    listwise ranking loss. ``encoded`` = (view, vis, h, pooled, r) of the parents. Averaged over the parents used.
+    ``abs_weight`` (``--q-abs-weight``) weighs the absolute term: the fast search compares children of different
+    parents, so the level matters there as well as the order of siblings."""
+    tp = task.tp
+    view, vis, h, pooled, r = encoded
+    sc = tp.scale
+    total, used = 0.0, 0
+    dev = parents.device
+    for k, a, b, qt_all in pool["q"]:
+        here = np.flatnonzero((rows >= a) & (rows < b))
+        if here.size == 0:
+            continue
+        here = here[:max(1, Q_CHILDREN // qt_all.shape[1])]          # the rows are shuffled: a random part
+        qt = qt_all[to_dev(rows[here] - a, dev)].float()
+        hd = to_dev(here, dev)
+        q, _ = tv.q_values(parents[hd], k, grad=True, encoded=(view, vis[hd], h[hd], pooled[hd], r[hd]))
+        legal = torch.isfinite(qt)
+        count = legal.sum()
+        per_row = legal.sum(1, keepdim=True).clamp(min=1)
+        qz = torch.where(legal, q, torch.zeros_like(q))
+        tz = torch.where(legal, qt, torch.zeros_like(qt))
+        dq = torch.where(legal, qz - qz.sum(1, keepdim=True) / per_row, torch.zeros_like(q))
+        dt = torch.where(legal, tz - tz.sum(1, keepdim=True) / per_row, torch.zeros_like(q))
+        centred = F.smooth_l1_loss(dq / sc, dt / sc, reduction="sum") / count
+        absolute = F.smooth_l1_loss(qz / sc, tz / sc, reduction="sum") / count
+        far = torch.full_like(q, 1e4)                                # an illegal action: no weight in either softmax
+        rank = rank_loss(torch.where(legal, q, far), torch.where(legal, qt, far),
+                         Q_RANK_TAU * cost_mean(tp, k))
+        total = total + here.size * (centred + abs_weight * absolute + Q_RANK_WEIGHT * rank)
+        used += here.size
+    return total / max(1, used)
+
+
+def v_loss(task, tv: TokenValue, pool: dict, n: int, rung_w: np.ndarray | None = None, q_weight: float = 0.0,
+           parts: dict | None = None, q_abs: float = 0.5) -> torch.Tensor:
+    """V's Huber loss on n states of one puzzle: half pool states, half a child of a pool state (module docstring);
+    with ``rung_w`` the pool states are drawn per phase by those weights (``--steer regret``). With ``q_weight`` the
+    Q head's loss on the pool-state half is added (``q_loss``); ``parts`` then receives the two losses apart."""
+    # Which rows, which of their children are random, and each parent's phase are decided on the host, so nothing
+    # here makes the CPU wait for the GPU (2026-12-08: 166 waits a step before, the GPU about 60% busy).
     tp = task.tp
     dev = pool["states"].device
-    m = pool["states"].shape[0]
-    idx = torch.randint(0, m, (n,), device=dev)
+    idx_h = rows_host(pool, n, rung_w)
+    idx = to_dev(idx_h, dev)
     half = n // 2
     x1, y1 = pool["states"][idx[:half]], pool["v"][idx[:half]]
-    ci = idx[half:]
+    ci_h, ci = idx_h[half:], idx[half:]
     parents = pool["states"][ci]
-    best = torch.rand(ci.numel(), device=dev) < CHILD_BEST_SHARE
+    best_h = np.random.random_sample(ci_h.size) < CHILD_BEST_SHARE
     acts = pool["best"][ci].clone()
-    ph = tp.phase(parents)
-    rnd = torch.nonzero(~best).reshape(-1)
-    if rnd.numel():
-        for k in torch.unique(ph[rnd]).tolist():
-            rows = rnd[ph[rnd] == k]
-            legal = tp.legal_all_phase(parents[rows], k)
-            if legal is None:
-                a = torch.randint(0, tp.ids[k].shape[0], (rows.numel(),), device=dev)
-            else:
-                a = torch.multinomial(legal.float(), 1).reshape(-1)
-            acts[rows] = tp.ids[k][a]
+    ph_h = pool["row_phase"][ci_h]
+    rnd_h = np.flatnonzero(~best_h)
+    for k in np.unique(ph_h[rnd_h]).tolist():
+        rows = to_dev(rnd_h[ph_h[rnd_h] == k], dev)
+        legal = tp.legal_all_phase(parents[rows], k)
+        if legal is None:
+            a = torch.randint(0, tp.ids[k].shape[0], (rows.numel(),), device=dev)
+        else:
+            a = torch.multinomial(legal.float(), 1).reshape(-1)
+        acts[rows] = tp.ids[k][a]
     kids = tp.tq.step(parents, acts)
-    with torch.no_grad():
-        y_rand = task.teacher(kids[~best]) if bool((~best).any()) else torch.empty(0, device=dev)
-    y2 = torch.empty(ci.numel(), device=dev)
-    y2[best] = pool["best_v"][ci][best]
-    y2[~best] = y_rand
+    y2 = pool["best_v"][ci].clone()                 # the teacher's best child: its value is in the pool
+    if rnd_h.size:
+        rnd = to_dev(rnd_h, dev)
+        with torch.no_grad():
+            y2.index_copy_(0, rnd, task.teacher(kids[rnd]).to(y2.dtype))
     x, y = torch.cat([x1, kids]), torch.cat([y1, y2])
     view, vis = tv.inputs(x)
     with tv._autocast():
-        _, _, r = tv.net.encode(view, vis)
+        h, pooled, r = tv.net.encode(view, vis)
     y = torch.where(tp.tq.is_goal(x), torch.zeros_like(y), y)
     u = tp.scale
-    return F.smooth_l1_loss(r.float() / u, (y - tv.potential(x)) / u)
+    loss = F.smooth_l1_loss(r.float() / u, (y - tv.potential(x)) / u)
+    if q_weight <= 0:
+        return loss
+    m = x1.shape[0]                                # the pool states come first in x: their encodings serve Q too
+    q = q_loss(task, tv, pool, idx_h[:half], x1, (view, vis[:m], h[:m], pooled[:m], r[:m]), q_abs)
+    if parts is not None:
+        parts["v"], parts["q"] = loss.detach(), q.detach()
+    return loss + q_weight * q
+
+
+def init_from(net: TokenNet, path, dev) -> tuple[set[str], list[str]]:
+    """Load a saved network's weights into ``net`` where the names match: (``net``'s tensors it did not have, its
+    tensors ``net`` does not use). When the Q head changes form (the MLP advantage head <-> the action decoder),
+    the shared output layer ``a_out`` starts at zero again, so A(s,a) = 0 at first rather than a layer trained on
+    other features reading new ones."""
+    saved = torch.load(path, map_location=dev, weights_only=False)
+    state = saved["net"]
+    if saved.get("config", {}).get("dec_layers", 0) != net.cfg.dec_layers:
+        state = {k: v for k, v in state.items() if not k.startswith("a_out.")}
+    missing, unexpected = net.load_state_dict(state, strict=False)
+    return set(missing), list(unexpected)
+
+
+def param_groups(net: TokenNet, new_names: set[str], mult: float) -> list[dict]:
+    """The optimizer's groups: tensors in ``new_names`` learn at ``mult`` times the learning rate (``lr_mult``,
+    applied with the schedule), the rest at 1x."""
+    named = list(net.named_parameters())
+    if not new_names or mult == 1.0:
+        return [{"params": [p for _, p in named], "lr_mult": 1.0}]
+    return [{"params": [p for n, p in named if n not in new_names], "lr_mult": 1.0},
+            {"params": [p for n, p in named if n in new_names], "lr_mult": mult}]
 
 
 # -- the run ----------------------------------------------------------------------------------------------------
@@ -234,6 +599,17 @@ def main() -> None:
     ap.add_argument("--layers", type=int, default=STUDENT_CONFIG["layers"])
     ap.add_argument("--heads", type=int, default=STUDENT_CONFIG["heads"])
     ap.add_argument("--init", default=None, help="start from this network's weights (same input features)")
+    ap.add_argument("--dec-layers", type=int, default=STUDENT_CONFIG["dec_layers"],
+                    help="the action decoder's cross-attention blocks for the Q head (0: the MLP advantage head; "
+                         "docs/universal_network.md, group 3)")
+    ap.add_argument("--d-dec", type=int, default=96, help="width of the action decoder's tokens")
+    ap.add_argument("--dec-heads", type=int, default=4)
+    ap.add_argument("--new-lr-mult", type=float, default=1.0,
+                    help="--init: learning rate of the tensors the --init network did not have (a new decoder), as a "
+                         "multiple of --lr")
+    ap.add_argument("--init-buffer", default=None,
+                    help="--search-pool frontier, new tag: start with this resume file's replay buffers and the "
+                         "teacher's search states (training and held out), so the diagnostics stay comparable")
     ap.add_argument("--lr", type=float, default=5e-4)
     ap.add_argument("--lr-min", type=float, default=0.05)
     ap.add_argument("--warmup", type=int, default=300)
@@ -256,7 +632,78 @@ def main() -> None:
     ap.add_argument("--search-scrambles", type=int, default=4)
     ap.add_argument("--search-keep", type=float, default=0.02)
     ap.add_argument("--search-cap", type=int, default=200_000)
+    ap.add_argument("--search-pool", choices=("teacher", "both", "frontier"), default="teacher",
+                    help="teacher: the teacher's search states, collected once at the start; both: those shared "
+                         "equally among the scrambles, plus every round the states of the student's own search on "
+                         "fresh scrambles, labelled by the teacher; frontier: as both, but the student's searches "
+                         "record what they keep, shortlist and choose from, into a replay buffer kept over rounds "
+                         "(module docstring)")
+    ap.add_argument("--student-start", type=float, default=0.0,
+                    help="--search-pool frontier: training minutes before the student's own searches start (a "
+                         "network trained from scratch searches nothing useful at first)")
+    ap.add_argument("--student-puzzles", default="",
+                    help="--search-pool frontier: comma list of the puzzles the student searches (empty: all)")
+    ap.add_argument("--student-budget", default="",
+                    help="--search-pool frontier: seconds per round per puzzle, 'name:seconds,...' (others: "
+                         "--student-seconds)")
+    ap.add_argument("--student-search-seconds", type=float, default=8.0,
+                    help="--search-pool frontier: most seconds of one search (a lost search stops there)")
+    ap.add_argument("--student-per-step", type=int, default=64,
+                    help="--search-pool frontier: kept states (and as many unselected children and shortlisted "
+                         "states) recorded per search step")
+    ap.add_argument("--own-buffer", type=int, default=500_000,
+                    help="--search-pool frontier: states kept per puzzle in the replay buffer (oldest dropped)")
+    ap.add_argument("--own-pool", type=int, default=100_000,
+                    help="--search-pool frontier: buffer states labelled into each round's pool")
+    ap.add_argument("--own-min", type=int, default=50_000,
+                    help="--search-pool frontier: buffer states needed before they are trained on")
+    ap.add_argument("--student-share", type=float, default=0.2,
+                    help="--search-pool both: share of the pool states drawn from the student's search")
+    ap.add_argument("--student-width", type=int, default=64, help="--search-pool both: beam of the student's search")
+    ap.add_argument("--student-seconds", type=float, default=15.0,
+                    help="--search-pool both: most seconds per puzzle per round for the student's searches")
+    ap.add_argument("--student-scrambles", type=int, default=2,
+                    help="--search-pool both: most scrambles per puzzle per round")
+    ap.add_argument("--student-cap", type=int, default=20_000,
+                    help="--search-pool both: most states per puzzle per round from the student's search")
+    ap.add_argument("--student-search", choices=("v", "q"), default="v",
+                    help="--search-pool both: v values every child; q lets the Q head pick the children (needs "
+                         "--q-weight above 0)")
+    ap.add_argument("--student-rerank", type=int, default=2,
+                    help="--student-search q: the Q head keeps this many times the width, which V then cuts to it")
+    ap.add_argument("--keep-teacher-states", action="store_true",
+                    help="--search-pool both: a resumed run keeps the teacher's states it has, so only the student's "
+                         "search states are new")
+    ap.add_argument("--q-weight", type=float, default=0.0,
+                    help="also train the Q head, with this weight on its loss (0: V only)")
+    ap.add_argument("--q-abs-weight", type=float, default=0.5,
+                    help="weight of the Q head's absolute term (the order of siblings has weight 1)")
+    ap.add_argument("--screen-search", choices=("v", "q"), default="v",
+                    help="screens: v values every child; q is the fast search (the Q head shortlists "
+                         "--screen-rerank x width children, V cuts them); needs --q-weight above 0")
+    ap.add_argument("--screen-rerank", type=int, default=2)
+    ap.add_argument("--pause-at", type=float, default=0.0,
+                    help="save and exit once this many minutes are trained (0: no); the schedule keeps --minutes")
     ap.add_argument("--eval-states", type=int, default=300, help="held-out states per phase in the diagnostics")
+    ap.add_argument("--mix", choices=("draw", "quota"), default="draw",
+                    help="draw: each micro-batch's puzzle drawn by weight (a puzzle of few tokens fills a whole step "
+                         "in one draw, so the shares in states are not the weights); quota: every step holds each "
+                         "puzzle's share of --v-batch states")
+    ap.add_argument("--min-micro", type=int, default=128,
+                    help="--mix quota: a puzzle whose quota is smaller joins a step with this many states, with "
+                         "probability quota / min-micro (its share is kept, without many tiny micro-batches)")
+    ap.add_argument("--steer", choices=("screen", "regret", "bits"), default="screen",
+                    help="screen: puzzle weights from the periodic screens (search); regret: puzzle and rung weights "
+                         "from every diagnostic's held-out regret above --ref-progress (no search; steer_weights); "
+                         "bits: fixed puzzle and rung shares in proportion to log2 of each rung's size (rung_bits)")
+    ap.add_argument("--ref-progress", default=None,
+                    help="--steer regret: a run's progress.json; the mean of its last --steer-window diagnostics is "
+                         "each rung's reference regret (none: 0)")
+    ap.add_argument("--uniform-share", type=float, default=0.3,
+                    help="--steer regret: share of training spread as pilot 1 did (puzzles equal, rungs by depth)")
+    ap.add_argument("--regret-noise", type=float, default=0.1,
+                    help="--steer regret: excess regret up to this counts as none (diagnostic noise)")
+    ap.add_argument("--steer-window", type=int, default=3, help="--steer regret: diagnostics averaged per rung")
     ap.add_argument("--floor", type=float, default=0.03, help="least weight of a puzzle after a screen")
     ap.add_argument("--weight-cap", type=float, default=0.5, help="largest weight of a puzzle after a screen")
     ap.add_argument("--compile", action="store_true", help="torch.compile the encoder (Linux / Colab: needs Triton)")
@@ -275,6 +722,16 @@ def main() -> None:
     ap.add_argument("--require-teachers", action="store_true",
                     help="exit unless every teacher passed its test of 50 deep scrambles (core/teacher_check.py)")
     args = ap.parse_args()
+    if not 0.0 <= args.student_share < 1.0:
+        ap.error("--student-share is a share of the pool states, at least 0 and below 1")
+    both = args.search_pool in ("both", "frontier")
+    frontier = args.search_pool == "frontier"
+    if both and args.student_search == "q" and args.q_weight <= 0:
+        ap.error("--student-search q searches with the Q head: train it with --q-weight above 0")
+    if args.screen_search == "q" and args.q_weight <= 0:
+        ap.error("--screen-search q searches with the Q head: train it with --q-weight above 0")
+    if args.init_buffer and not frontier:
+        ap.error("--init-buffer starts the replay buffers of --search-pool frontier")
     if args.root:
         os.chdir(args.root)
     torch.manual_seed(args.seed)
@@ -312,16 +769,20 @@ def main() -> None:
             log("a teacher has not passed its test: not training on it (scripts/check_teachers.py)")
             sys.exit(1)
 
-    net_cfg = TokenNetConfig(**{**STUDENT_CONFIG, "d": args.d, "layers": args.layers, "heads": args.heads})
+    net_cfg = TokenNetConfig(**{**STUDENT_CONFIG, "d": args.d, "layers": args.layers, "heads": args.heads,
+                                "dec_layers": args.dec_layers, "d_dec": args.d_dec, "dec_heads": args.dec_heads})
     net = TokenNet(net_cfg).to(dev)
+    new_names: set[str] = set()
     if args.init:
-        saved = torch.load(args.init, map_location=dev, weights_only=False)
-        missing, unexpected = net.load_state_dict(saved["net"], strict=False)
-        log(f"started from {args.init}: {len(missing)} new tensors, {len(unexpected)} unused")
+        new_names, unexpected = init_from(net, args.init, dev)
+        log(f"started from {args.init}: {len(new_names)} new tensors, {len(unexpected)} unused"
+            + (f"; the new ones learn at {args.new_lr_mult:g}x the learning rate" if new_names and
+               args.new_lr_mult != 1.0 else ""))
     tvs = {name: TokenValue(net, t.tp, t.baseline) for name, t in tasks.items()}
     if args.compile:
         net.encode = torch.compile(net.encode, dynamic=True)
-    opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=0.01, fused=dev == "cuda")
+    opt = torch.optim.AdamW(param_groups(net, new_names, args.new_lr_mult), lr=args.lr, weight_decay=0.01,
+                            fused=dev == "cuda")
     n_params = sum(p.numel() for p in net.parameters())
     log(f"student: {n_params / 1e6:.2f} M parameters, {asdict(net_cfg)}; effective batch {args.v_batch}")
 
@@ -329,8 +790,11 @@ def main() -> None:
     step, elapsed0, weights, seen = 0, 0.0, {n: 1.0 for n in names}, {n: 0 for n in names}
     search: dict[str, torch.Tensor] = {}
     held: dict[str, torch.Tensor] = {}
+    own_buf: dict[str, torch.Tensor] = {}     # --search-pool frontier: the replay buffers (CPU)
+    search_even = False                 # were the teacher's training states shared equally among the scrambles?
     done = False
-    if resume_path.exists():
+    resumed = resume_path.exists()
+    if resumed:
         r = torch.load(resume_path, map_location=dev, weights_only=False)
         if r["config"] != asdict(net_cfg) or r["tasks"] != names:
             raise SystemExit(f"{resume_path} is for another network or task list; use --fresh or another --tag")
@@ -339,14 +803,70 @@ def main() -> None:
         step, elapsed0, weights, seen, done = r["step"], r["elapsed"], r["weights"], r["seen"], r.get("done", False)
         search = {k: v.to(dev) for k, v in r["search"].items()}
         held = {k: v.to(dev) for k, v in r["held"].items()}
+        search_even = r.get("search_even", False)
+        own_buf = {k: v.cpu() for k, v in r.get("own_buffer", {}).items()}
         torch.set_rng_state(r["rng_torch"].cpu())
         np.random.set_state(r["rng_numpy"])
         log(f"resuming {tag}: step {step}, {elapsed0 / 60:.1f} of {args.minutes} min trained"
             + (", training finished" if done else ""))
+    elif args.init_buffer:
+        b = torch.load(args.init_buffer, map_location="cpu", weights_only=False)
+        if b["tasks"] != names:
+            raise SystemExit(f"{args.init_buffer} is for another task list")
+        own_buf = {k: v.cpu() for k, v in b.get("own_buffer", {}).items()}
+        search = {k: v.to(dev) for k, v in b["search"].items()}
+        held = {k: v.to(dev) for k, v in b["held"].items()}
+        search_even = b.get("search_even", False)
+        del b
+        log(f"replay buffers and the teacher's search states from {args.init_buffer}: "
+            + ", ".join(f"{k} {v.shape[0]:,}" for k, v in own_buf.items()))
     done = done or args.eval_only
     progress = json.loads(progress_path.read_text()) if progress_path.exists() else {"screens": [], "diagnostics": []}
     steering = [s for s in progress["screens"]
                 if s.get("reweight", not s["label"].startswith("gate")) and set(names) <= set(s["tasks"])]
+    rung_weights: dict[str, np.ndarray] = {}
+    depths: dict = {}
+    ref_regrets = None
+    if args.steer == "regret":
+        depths = {n: list(tasks[n].sampler.cfg.depths) for n in names}
+        if args.ref_progress:
+            ref_regrets = mean_regrets(json.loads(Path(args.ref_progress).read_text())["diagnostics"],
+                                       args.steer_window)
+            log(f"reference regrets from {args.ref_progress}: " + "; ".join(
+                f"{n} " + " ".join(f"{k}:{v:.2f}" for k, v in sorted(ref_regrets.get(n, {}).items())) for n in names))
+        steering = []
+
+    def steer(when: str) -> None:
+        """--steer regret: puzzle and rung weights from the diagnostics so far (steer_weights)."""
+        nonlocal weights, rung_weights
+        weights, rung_weights, scores = steer_weights(progress["diagnostics"], ref_regrets, names, depths,
+                                                      args.uniform_share, args.regret_noise, args.steer_window,
+                                                      args.weight_cap)
+        total = sum(weights.values())
+        log(f"  steering {when}: " + "; ".join(
+            f"{n} {100 * weights[n] / total:.0f}% (" + " ".join(f"{100 * x:.0f}" for x in rung_weights[n]) + ")"
+            for n in names))
+        top = sorted(scores.items(), key=lambda kv: -kv[1])[:6]
+        log("  excess regret scores: " + ", ".join(f"{n}[{k}] {v:.2f}" for (n, k), v in top if v > 0))
+
+    if args.steer == "regret":
+        steer("from the diagnostics so far" if progress["diagnostics"] else "at the start (no diagnostics yet)")
+    if args.steer == "bits":            # fixed shares: every rung of every puzzle in proportion to log2 of its size
+        from core.autotrain import rung_bits
+        steering = []
+        arms = {}
+        for n in names:
+            wp_ = tasks[n].tp.wp
+            b = [rung_bits(wp_.ladder, r) for r in wp_.ladder.rungs]
+            if len(b) != len(wp_.phases) or any(x is None for x in b):
+                raise SystemExit(f"--steer bits: no size for every rung of {n}: {b}")
+            arms[n] = np.maximum(np.asarray(b, dtype=float), 0.0)
+        total_bits = sum(float(a.sum()) for a in arms.values())
+        weights = {n: float(arms[n].sum() / total_bits) for n in names}
+        rung_weights = {n: arms[n] / arms[n].sum() for n in names}
+        log("fixed shares by log2 rung size (--steer bits): " + "; ".join(
+            f"{n} {100 * weights[n]:.1f}% (" + ", ".join(f"{tasks[n].tp.wp.phases[k].name} {b:.1f} bits"
+                                                      for k, b in enumerate(arms[n])) + ")" for n in names))
     if steering:        # resumed: the weights by the current rules from the last screen that steers training
         weights = {n: row_weight(steering[-1]["tasks"][n], args.floor, args.weight_cap) for n in names}
         total = sum(weights.values())
@@ -362,19 +882,38 @@ def main() -> None:
         if pause_file.exists():
             raise Paused()
 
+    student_names = [x.strip() for x in args.student_puzzles.split(",") if x.strip()] or list(names)
+    for n in student_names:
+        if n not in names:
+            raise SystemExit(f"--student-puzzles: {n!r} is not one of the tasks")
+    budgets = parse_budget(args.student_budget, names, args.student_seconds)
+    if frontier:
+        log("frontier searches: " + ", ".join(f"{n} {budgets[n]:g} s" for n in student_names)
+            + f" per round from {args.student_start:g} training min, at most {args.student_search_seconds:g} s a search, "
+              f"width {args.student_width}, {'Q head shortlists' if args.student_search == 'q' else 'V on every child'}"
+            + f"; buffer {args.own_buffer:,} states, {args.own_pool:,} a round from {args.own_min:,}, "
+              f"share {args.student_share}"
+            + (" (resumed: " + ", ".join(f"{k} {v.shape[0]:,}" for k, v in own_buf.items()) + ")" if own_buf else ""))
+
     t0 = time.time()
+    recollect = both and not search_even and not args.keep_teacher_states
+    even_now = recollect or (both and not search)      # collected evenly in this start (or not touched)
     for name, task in tasks.items():                   # the teachers' own search states: training and held out
-        if name in search:
+        collect = name not in search or recollect
+        if not collect and name in held:
             continue
         tp = task.tp
         budget = SEARCH_BUDGET.get(name)
-        s_train = search_states(tp, task.teacher, [tp.pair_from_visible(v) for v in task.cases(11, args.search_scrambles)],
-                                args.search_keep, args.search_cap, 4096, task.max_steps, task.time_limit, True, budget)
-        s_held = search_states(tp, task.teacher, [tp.pair_from_visible(v) for v in task.cases(7, 2)],
-                               args.search_keep, 4 * args.eval_states * tp.K, 4096, task.max_steps, task.time_limit,
-                               True, budget)
-        search[name], held[name] = s_train, s_held
-        log(f"  {name}: {s_train.shape[0]} search states for training, {s_held.shape[0]} held out")
+        if collect:
+            search[name] = search_states(
+                tp, task.teacher, [tp.pair_from_visible(v) for v in task.cases(11, args.search_scrambles)],
+                args.search_keep, args.search_cap, 4096, task.max_steps, task.time_limit, True, budget, even=both)
+        if name not in held:                           # kept as first collected, so diagnostics stay comparable
+            held[name] = search_states(tp, task.teacher, [tp.pair_from_visible(v) for v in task.cases(7, 2)],
+                                       args.search_keep, 4 * args.eval_states * tp.K, 4096, task.max_steps,
+                                       task.time_limit, True, budget)
+        log(f"  {name}: {search[name].shape[0]} search states for training, {held[name].shape[0]} held out")
+    search_even = search_even or even_now
     eval_pools = {name: label(t.tp, t.teacher, held[name]) for name, t in tasks.items()}
     phase_cost = {name: phase_costs(t.tp) for name, t in tasks.items()}
     log(f"search states ready ({time.time() - t0:.0f} s)")
@@ -387,6 +926,7 @@ def main() -> None:
         torch.save({"net": net.state_dict(), "opt": opt.state_dict(), "config": asdict(net_cfg), "tasks": names,
                     "step": step, "elapsed": time.time() - t_start, "weights": weights, "seen": seen, "done": finished,
                     "search": {k: v.cpu() for k, v in search.items()}, "held": {k: v.cpu() for k, v in held.items()},
+                    "search_even": search_even, "own_buffer": own_buf,
                     "rng_torch": torch.get_rng_state(), "rng_numpy": np.random.get_state()}, tmp)
         tmp.replace(resume_path)
 
@@ -412,9 +952,11 @@ def main() -> None:
                                        args.width, task.max_steps, limit, True, budget, rows=trows, save=tsave,
                                        pause=check_pause, metric=task.metric)
                 trows = teacher["rows"]
-            student = run_searches(f"{name} student", task.tp, tvs[name].value, None, 1, cases, task.check,
-                                   args.width, task.max_steps, limit, True, budget, pause=check_pause,
-                                   metric=task.metric)
+            fast = args.screen_search == "q"
+            student = run_searches(f"{name} student", task.tp, tvs[name].value,
+                                   tvs[name].child_score if fast else None, args.screen_rerank if fast else 1,
+                                   cases, task.check, args.width, task.max_steps, limit, True, budget,
+                                   pause=check_pause, metric=task.metric)
             t_ok = [r for r in trows[:n] if r["solved"]]
             t_len = float(np.mean([r["length"] for r in t_ok])) if t_ok else None
             unsolved, excess = screen_progress(student["rows"], trows[:n])
@@ -423,14 +965,14 @@ def main() -> None:
                                   "unsolved": unsolved, "excess": excess,
                                   "rows": [{"solved": r["solved"], "length": r.get("length"),
                                             "seconds": round(r["seconds"], 1)} for r in student["rows"]]}
-            if reweight:
+            if reweight and args.steer == "screen":
                 weights[name] = row_weight(row["tasks"][name], args.floor, args.weight_cap)
         row["weights"] = dict(weights)
         progress["screens"].append(row)
         write_progress()
         log(f"  screen {label_}: " + "; ".join(f"{k} {v['solved']}/{v['n']} {v['mean_length']} (teacher {v['teacher_length']})"
                                               for k, v in row["tasks"].items()))
-        if reweight:
+        if reweight and args.steer == "screen":
             log_weights("after the screen")
         return row
 
@@ -469,9 +1011,24 @@ def main() -> None:
         return event["action"].startswith("stop")
 
     pools: dict[str, dict] = {}
+    pool_logged = False
+    seen_logged = dict(seen)
     pool_t = diag_t = -1e9
     screen_t = checked_t = time.time()
     sums: dict[str, list] = {n: [] for n in names}
+    q_sums: dict[str, list] = {n: [] for n in names}
+
+    def train_micro(name: str, n: int, share: float) -> None:
+        """One micro-batch of ``name``: n states, its loss weighted by ``share`` of the step."""
+        parts: dict = {}
+        loss = v_loss(tasks[name], tvs[name], pools[name], n, rung_weights.get(name), args.q_weight, parts,
+                      args.q_abs_weight)
+        (loss * share).backward()
+        sums[name].append(parts.get("v", loss.detach()))      # read when logged: no GPU stall per micro-batch
+        if "q" in parts:
+            q_sums[name].append(parts["q"])
+        seen[name] += n
+
     try:
         while not done and time.time() - t_start < 60 * args.minutes:
             if time.time() - pool_t > 60 * args.round_minutes:
@@ -480,12 +1037,52 @@ def main() -> None:
                 pools = {}
                 if dev == "cuda":
                     torch.cuda.empty_cache()
+                mine: dict[str, torch.Tensor] = {}
+                trained_min = (time.time() - t_start) / 60
+                if frontier and (step or args.init) and trained_min >= args.student_start:
+                    t0 = time.time()
+                    row = {"step": step, "minutes": round(trained_min, 1), "head": args.student_search,
+                           "width": args.student_width, "tasks": {}}
+                    for name in student_names:
+                        check_pause()
+                        got, row["tasks"][name], line = frontier_round(
+                            tasks[name], tvs[name], step, budgets[name], args.student_search_seconds, args.student_width,
+                            args.student_per_step, args.student_search, args.student_rerank)
+                        own_buf[name] = buffer_add(own_buf.get(name), got, args.own_buffer)
+                        row["tasks"][name]["buffer"] = int(own_buf[name].shape[0])
+                        log(f"  frontier {name}: {line}; buffer {own_buf[name].shape[0]:,}")
+                    progress.setdefault("student_search", []).append(row)
+                    write_progress()
+                    log(f"  frontier searches took {time.time() - t0:.0f} s (counted as training time)")
+                if frontier:
+                    for name in student_names:
+                        if name in own_buf and own_buf[name].shape[0] >= args.own_min:
+                            mine[name] = buffer_sample(own_buf[name], args.own_pool, dev)
+                elif both and (step or args.init):       # not from an untrained network
+                    t0 = time.time()
+                    row = {"step": step, "minutes": round((time.time() - t_start) / 60, 1), "head": args.student_search,
+                           "width": args.student_width, "tasks": {}}
+                    for name, task in tasks.items():
+                        check_pause()
+                        mine[name], row["tasks"][name], line = student_states(
+                            task, tvs[name], step, args.student_scrambles, args.student_width, args.student_seconds,
+                            args.student_cap, args.student_search, args.student_rerank)
+                        log(f"  student search {name}: {line}")
+                    progress.setdefault("student_search", []).append(row)
+                    write_progress()
+                    log(f"  student searches ({'the Q head picks' if args.student_search == 'q' else 'V on every child'}, "
+                        f"width {args.student_width}) took {time.time() - t0:.0f} s (counted as training time)")
                 t0 = time.time()
                 for name, task in tasks.items():
-                    pools[name] = make_pool(task, args.pool, search[name])
+                    pools[name] = make_pool(task, args.pool, search[name], mine.get(name), args.student_share,
+                                            args.q_weight > 0)
                 pool_t = time.time()
                 log(f"  pools: " + ", ".join(f"{k} {v['states'].shape[0]}" for k, v in pools.items())
                     + f" labelled in {pool_t - t0:.0f} s")
+                if args.steer == "regret" and not pool_logged:
+                    pool_logged = True
+                    log("  pool states per phase (walks and the teacher's search states): " + "; ".join(
+                        f"{k} " + " ".join(f"{p}:{b - a}" for p, a, b in v["slices"]) for k, v in pools.items()))
             # Diagnostics and screens are evaluation, not training: their time is taken off the training clock (the
             # clock that ends the run and drives the learning-rate schedule), so --minutes is training time as in the
             # Maltese specialist, and network sizes whose searches differ in speed get equal training time.
@@ -493,12 +1090,18 @@ def main() -> None:
                 t_eval = time.time()
                 row = {"step": step, "minutes": round((time.time() - t_start) / 60, 1), "tasks": {}}
                 for name, task in tasks.items():
-                    d = diagnostics(task.tp, tvs[name], eval_pools[name], args.eval_states, children=True, q_head=False)
+                    with_q = args.q_weight > 0
+                    d = diagnostics(task.tp, tvs[name], eval_pools[name], args.eval_states, children=True, q_head=with_q)
                     row["tasks"][name] = {str(k): v["v_children"] for k, v in d.items()}
-                    log(f"  diag {name}: " + "; ".join(f"{task.tp.wp.phases[k].name} regret {v['v_children']['regret']:.2f}"
-                                                      for k, v in d.items()))
+                    if with_q:
+                        row.setdefault("q_head", {})[name] = {str(k): v["q_head"] for k, v in d.items()}
+                    log(f"  diag {name}: " + "; ".join(
+                        f"{task.tp.wp.phases[k].name} regret {v['v_children']['regret']:.2f}"
+                        + (f" (Q head {v['q_head']['regret']:.2f})" if with_q else "") for k, v in d.items()))
                 progress["diagnostics"].append(row)
                 write_progress()
+                if args.steer == "regret":
+                    steer(f"after the diagnostic at step {step}")
                 if args.stop == "plateau" and step:
                     stop_now = judge(row)
                 diag_t = time.time()
@@ -518,21 +1121,36 @@ def main() -> None:
             net.train()
             opt.zero_grad(set_to_none=True)
             w = np.array([weights[n] for n in names], dtype=float)
-            left = args.v_batch
-            while left > 0:
-                name = names[int(np.random.choice(len(names), p=w / w.sum()))]
-                task = tasks[name]
-                n = int(min(left, max(64, args.micro_tokens // max(1, task.tp.pview.D))))
-                loss = v_loss(task, tvs[name], pools[name], n)
-                (loss * (n / args.v_batch)).backward()
-                sums[name].append(loss.detach())                  # read when logged: no GPU stall per micro-batch
-                seen[name] += n
-                left -= n
+            if args.mix == "quota":            # every puzzle's share of the step's states, in its own micro-batches
+                plan = []
+                for i, name in enumerate(names):
+                    q = w[i] / w.sum() * args.v_batch
+                    if q >= args.min_micro:
+                        plan.append((name, int(round(q))))
+                    elif q > 0 and np.random.rand() < q / args.min_micro:
+                        plan.append((name, args.min_micro))
+                plan = plan or [(names[int(np.argmax(w))], args.v_batch)]
+                total = sum(m for _, m in plan)
+                for name, m in plan:
+                    task = tasks[name]
+                    cap = int(max(64, args.micro_tokens // max(1, task.tp.pview.D)))
+                    while m > 0:
+                        n = min(m, cap)
+                        train_micro(name, n, n / total)
+                        m -= n
+            else:
+                left = args.v_batch
+                while left > 0:
+                    name = names[int(np.random.choice(len(names), p=w / w.sum()))]
+                    task = tasks[name]
+                    n = int(min(left, max(64, args.micro_tokens // max(1, task.tp.pview.D))))
+                    train_micro(name, n, n / args.v_batch)
+                    left -= n
             frac = (time.time() - t_start) / (60 * args.minutes)
             lr = args.lr * min(1.0, (step + 1) / args.warmup) * (
                 args.lr_drop ** stopping["drops"] if args.stop == "plateau" else cosine_factor(frac, args.lr_min))
             for g in opt.param_groups:
-                g["lr"] = lr
+                g["lr"] = lr * g.get("lr_mult", 1.0)
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
             opt.step()
             step += 1
@@ -540,6 +1158,19 @@ def main() -> None:
                 log(f"  step {step:6d}  {(time.time() - t_start) / 60:6.1f} min  lr {lr:.2e}  "
                     + "  ".join(f"{k} {float(torch.stack(v).mean()):.4f}" for k, v in sums.items() if v))
                 sums = {n: [] for n in names}
+                if args.q_weight > 0:
+                    log("               Q head loss  "
+                        + "  ".join(f"{k} {float(torch.stack(v).mean()):.4f}" for k, v in q_sums.items() if v))
+                    q_sums.update({n: [] for n in names})
+                if step % 2000 == 0 and (args.mix != "draw" or args.steer != "screen"):
+                    got = {n: seen[n] - seen_logged.get(n, 0) for n in names}
+                    seen_logged.update(seen)
+                    tot = max(1, sum(got.values()))
+                    log("  states trained per puzzle, last 2,000 steps: "
+                        + ", ".join(f"{n} {100 * got[n] / tot:.1f}%" for n in names))
+            if args.pause_at > 0 and time.time() - t_start >= 60 * args.pause_at:
+                log(f"  --pause-at {args.pause_at:g} min reached")
+                raise Paused()
             if step % 500 == 0 or time.time() - checked_t > 30:      # the pause and stop files, at least every 30 s
                 checked_t = time.time()
                 check_pause()

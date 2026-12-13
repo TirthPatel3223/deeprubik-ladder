@@ -65,8 +65,13 @@ def test_a_rung_network_is_read_like_a_table(setup) -> None:
     rung1 = ladder.rungs[1]
 
     class TableNet:
+        """Rung 1's table as a 'network': like a network it values any state (a small batch is valued on every
+        rung, and only each state's own rung is kept), here the table's largest distance off the table."""
         def value(self, x: torch.Tensor) -> torch.Tensor:
-            return torch.as_tensor(_table_dist(rung1, x.cpu().numpy()), dtype=torch.float32, device=x.device)
+            pos, found = rung1.table.lookup(rung1.quotient.pack(x.cpu().numpy()))
+            d = np.where(found, rung1.table.dist[np.minimum(pos, len(rung1.table.dist) - 1)],
+                         rung1.table.dist.max())
+            return torch.as_tensor(d.astype(np.float64), dtype=torch.float32, device=x.device)
 
     swapped = copy.copy(rung1)
     swapped.table, swapped.heuristic = None, TableNet()

@@ -26,10 +26,13 @@ What is different here:
 * ``ub_walk`` caps each target by the cost of the walk that produced the state, which is a
   true upper bound on its cost-to-go (DeepXube's ``ub_heur_solns`` idea). It makes early
   targets informative before the bootstrap has propagated.
+* ``target_mode`` "lhbl" takes the targets from a limited-horizon best-first search instead of
+  one step (core/lhbl.py).
 """
 from __future__ import annotations
 
 import copy
+import math
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -37,6 +40,7 @@ from typing import Callable
 
 import torch
 
+from core.lhbl import limited_horizon_search
 from core.nnet import ResnetFC, evaluate
 from core.quotient import Quotient, TorchQuotient
 from core.search import SearchSchedule, beam_search, greedy_rollout
@@ -61,6 +65,39 @@ class DaviConfig:
     target_chunk: int = 8192             # states per chunk when computing targets
     test_states: int = 500
     seed: int = 0
+    # Where the training states and targets come from (core/lhbl.py).
+    #   one_step         walk states; target = the best of one action (DeepCubeA's value iteration)
+    #   lhbl             a best-first search from each walk state; every expanded node is a training state, its
+    #                    target backed up from the search's frontier
+    #   search_one_step  the states of that search with one-step targets
+    target_mode: str = "one_step"
+    search_expansions: int = 20          # nodes expanded from each start state (the horizon)
+    search_weight: float = 0.3           # f = weight * g + h: 0 greedy best-first, 1 A*
+    # Share of an update's states taken from searches; the rest are walk states with one-step targets. A search picks
+    # the states the network values low, and with nothing else to hold the others the values drift high
+    # (docs/lhbl.md): at 1.0 a short exact rung ended 2.3 moves too high, at 0.1 within 0.2.
+    search_share: float = 0.2
+    search_chunk: int = 1 << 17          # children valued per search step (starts searched together = this / actions)
+
+
+TARGET_MODES = ("one_step", "lhbl", "search_one_step")
+
+
+def add_target_arguments(ap) -> None:
+    """The command line options of ``target_mode`` and its search; an option not given is left as it is."""
+    ap.add_argument("--target-mode", choices=TARGET_MODES, default=None,
+                    help="how training targets are made (core/lhbl.py); lhbl: backed up from a best-first search")
+    ap.add_argument("--search-expansions", type=int, default=None, help="nodes expanded per search (default 20)")
+    ap.add_argument("--search-weight", type=float, default=None,
+                    help="weight on the cost so far in the search: 0 greedy best-first, 1 A* (default 0.3)")
+    ap.add_argument("--search-share", type=float, default=None,
+                    help="share of the training states taken from searches (default 0.2)")
+
+
+def target_arguments(args) -> dict:
+    """The options of ``add_target_arguments`` that were given, as ``DaviConfig`` fields."""
+    keys = ("target_mode", "search_expansions", "search_weight", "search_share")
+    return {k: getattr(args, k) for k in keys if getattr(args, k, None) is not None}
 
 
 def default_device() -> str:
@@ -74,6 +111,9 @@ class RungValue:
     def __init__(self, quotient: Quotient, cfg: DaviConfig | None = None, device: str | None = None) -> None:
         self.q = quotient
         self.cfg = cfg or DaviConfig()
+        # every action can be undone at the same cost, so a walk or a search path is also an upper bound backwards
+        inv = quotient.actions.inverse
+        self.reversible = bool((inv >= 0).all() and (quotient.costs[inv] == quotient.costs).all())
         self.tq = TorchQuotient(quotient, device or default_device())
         self.device = self.tq.device
         torch.manual_seed(self.cfg.seed)
@@ -136,6 +176,49 @@ class RungValue:
             out[s:s + n] = torch.where(tq.is_goal(part), torch.zeros_like(y), y)
         return out
 
+    def _target_value(self, states: torch.Tensor) -> torch.Tensor:
+        """The target network's cost-to-go, never negative; 0 before its first update."""
+        if self.target_is_zero:
+            return torch.zeros(states.shape[0], device=self.device)
+        return evaluate(self.target, states, amp=self.cfg.amp).reshape(-1).clamp_(min=0)
+
+    @torch.no_grad()
+    def search_examples(self, n: int) -> tuple[torch.Tensor, torch.Tensor, dict]:
+        """About ``n`` training states and targets for ``target_mode`` "lhbl" or "search_one_step": the nodes of a
+        best-first search from walk states (core/lhbl.py), and walk states with one-step targets for the rest of
+        ``search_share``. Also how far the backup moved the search nodes from their one-step targets."""
+        cfg, N = self.cfg, self.cfg.search_expansions
+        need = max(1, round(n * cfg.search_share))
+        most = max(1, cfg.search_chunk // self.tq.n_actions)
+        xs, ys, lifts = [], [], []
+        got = searches = 0
+        while got < need:                             # a search that reaches the goal early gives fewer states
+            per_search = got / searches if searches else N
+            k = min(most, max(64, math.ceil((need - got) / max(1.0, per_search))))
+            starts, walk_cost = self.scramble(k)
+            nodes = limited_horizon_search(self.tq, self._target_value, starts, N, cfg.search_weight)
+            y = nodes.backed_up if cfg.target_mode == "lhbl" else nodes.one_step
+            if cfg.ub_walk and self.reversible:      # back along the search path, then back along the walk
+                y = torch.minimum(y, walk_cost[:, None] + nodes.g)
+            take = nodes.valid.nonzero()
+            if take.shape[0] > need - got:            # a random part, not the first searches' nodes
+                take = take[torch.randperm(take.shape[0], device=self.device)[:need - got]]
+            i, t = take[:, 0], take[:, 1]
+            xs.append(nodes.states[i, t])
+            ys.append(y[i, t])
+            lifts.append((nodes.backed_up - nodes.one_step)[i, t])
+            got += take.shape[0]
+            searches += k
+        n_plain = round(n * (1 - cfg.search_share))
+        if n_plain > 0:
+            plain, cost = self.scramble(n_plain)
+            y = self.bellman_targets(plain)
+            xs.append(plain)
+            ys.append(torch.minimum(y, cost) if cfg.ub_walk else y)
+        lift = torch.cat(lifts)
+        stats = {"search_lift": float(lift.mean()), "search_raised": float((lift > 1e-3).float().mean())}
+        return torch.cat(xs), torch.cat(ys), stats
+
     # -- value function ----------------------------------------------------------------
     def value(self, states: torch.Tensor) -> torch.Tensor:
         """Estimated cost-to-go of states (N, S). Goal states are exactly 0."""
@@ -146,16 +229,22 @@ class RungValue:
     def train(self, max_updates: int | None = None, log: Callable[[str], None] | None = None,
               checkpoint: str | Path | None = None, time_limit: float | None = None) -> None:
         cfg = self.cfg
+        if cfg.target_mode not in TARGET_MODES:
+            raise ValueError(f"target_mode {cfg.target_mode!r} is not one of {TARGET_MODES}")
         log = log or (lambda msg: print(msg, flush=True))
         max_updates = cfg.max_updates if max_updates is None else max_updates
         use_amp = cfg.amp and self.device.type == "cuda"
         t_start = time.time()
         while self.update < max_updates:
             t0 = time.time()
-            states, walk_cost = self.scramble(cfg.states_per_update)
-            y = self.bellman_targets(states)
-            if cfg.ub_walk:
-                y = torch.minimum(y, walk_cost)
+            if cfg.target_mode == "one_step":
+                states, walk_cost = self.scramble(cfg.states_per_update)
+                y = self.bellman_targets(states)
+                if cfg.ub_walk:
+                    y = torch.minimum(y, walk_cost)
+                stats = {}
+            else:
+                states, y, stats = self.search_examples(cfg.states_per_update)
             t_data = time.time() - t0
 
             self.net.train()
@@ -188,7 +277,7 @@ class RungValue:
                 synced = True
             row = dict(update=self.update, itr=self.itr, loss=loss_mean, target_mean=float(y.mean()),
                        target_max=float(y.max()), synced=synced, target_updates=self.target_updates,
-                       seconds=time.time() - t0)
+                       seconds=time.time() - t0, **stats)
             if self.update % 5 == 0 or self.update == max_updates:
                 test, _ = self.scramble(cfg.test_states)
                 solved, cost = greedy_rollout(self.tq, self.value, test, max_steps=4 * cfg.walk_max)
@@ -196,6 +285,8 @@ class RungValue:
                 row["greedy_cost"] = float(cost[solved].mean()) if bool(solved.any()) else float("nan")
             self.history.append(row)
             extra = f"  greedy {100 * row['greedy_solved']:5.1f}% cost {row['greedy_cost']:.1f}" if "greedy_solved" in row else ""
+            if stats:
+                extra += f"  search lift {row['search_lift']:+.2f} ({100 * row['search_raised']:.0f}% raised)"
             log(f"    update {self.update:4d}  loss {loss_mean:.4f}  target mean {row['target_mean']:6.2f} max {row['target_max']:6.1f}"
                 f"  sync {self.target_updates:3d}{'*' if synced else ' '}  data {t_data:4.1f}s  total {row['seconds']:4.1f}s{extra}")
             if checkpoint is not None and (self.update % 5 == 0 or self.update == max_updates):

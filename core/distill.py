@@ -30,13 +30,17 @@ class Recorder:
     """A value function that also keeps a random share of the states it is asked to value (search-visited states).
 
     The cap is per phase (``cap`` / number of phases each), so a search that values a million children a step in an
-    early phase does not fill it before reaching the later ones."""
+    early phase does not fill it before reaching the later ones. Within a phase the first states fill it, so the
+    rest of that phase's search is never kept; with ``uniform`` the kept states are instead a uniform sample of all
+    the states of the phase that passed ``keep``."""
 
-    def __init__(self, fn, keep: float, cap: int, phase=None, n_phases: int = 1) -> None:
+    def __init__(self, fn, keep: float, cap: int, phase=None, n_phases: int = 1, uniform: bool = False) -> None:
         self.fn, self.keep, self.phase = fn, keep, phase
         self.per = max(1, cap // max(1, n_phases)) if phase is not None else cap
+        self.uniform = uniform
         self.rows: dict[int, list[torch.Tensor]] = {}
         self.n: dict[int, int] = {}
+        self.keys: dict[int, list[torch.Tensor]] = {}
 
     def __call__(self, states: torch.Tensor) -> torch.Tensor:
         if states.shape[0]:
@@ -46,6 +50,14 @@ class Recorder:
                 ph = self.phase(kept) if self.phase is not None else torch.zeros(kept.shape[0], dtype=torch.long,
                                                                                 device=kept.device)
                 for k in torch.unique(ph).tolist():
+                    if self.uniform:                       # a random key each; the largest ``per`` keys stay
+                        rows = kept[ph == k]
+                        self.rows.setdefault(k, []).append(rows)
+                        self.keys.setdefault(k, []).append(torch.rand(rows.shape[0], device=rows.device))
+                        self.n[k] = self.n.get(k, 0) + rows.shape[0]
+                        if self.n[k] > 2 * self.per:
+                            self._cut(k)
+                        continue
                     room = self.per - self.n.get(k, 0)
                     if room > 0:
                         rows = kept[ph == k][:room].clone()
@@ -53,7 +65,17 @@ class Recorder:
                         self.n[k] = self.n.get(k, 0) + rows.shape[0]
         return self.fn(states)
 
+    def _cut(self, k: int) -> None:
+        rows, keys = torch.cat(self.rows[k]), torch.cat(self.keys[k])
+        if rows.shape[0] > self.per:
+            top = torch.topk(keys, self.per).indices
+            rows, keys = rows[top], keys[top]
+        self.rows[k], self.keys[k], self.n[k] = [rows], [keys], rows.shape[0]
+
     def states(self) -> torch.Tensor:
+        if self.uniform:
+            for k in list(self.rows):
+                self._cut(k)
         parts = [torch.cat(v) for v in self.rows.values() if v]
         return torch.cat(parts) if parts else torch.empty(0)
 
@@ -99,16 +121,116 @@ def merge(a: dict, b: dict) -> dict:
 
 
 def search_states(tp, teacher, starts: list[torch.Tensor], keep: float, cap: int, width: int, max_steps: int,
-                  time_limit: float, rung_keys: bool = False, budget: float | None = None) -> torch.Tensor:
-    """States the teacher's own search values on the given start states (paired states)."""
-    rec = Recorder(teacher, keep, cap, phase=tp.phase, n_phases=tp.K)
-    for start in starts:
+                  time_limit: float, rung_keys: bool = False, budget: float | None = None,
+                  even: bool = False) -> torch.Tensor:
+    """States the teacher's own search values on the given start states (paired states).
+
+    By default one recorder serves all the searches, and a phase's share of ``cap`` goes to the first states that
+    arrive: on David's Gear all of it came from the first of 4 scrambles. ``even`` gives every search an equal share
+    of ``cap``, sampled uniformly over the whole of that search."""
+    def run(rec: Recorder, start: torch.Tensor) -> None:
         try:
             phased_beam_search(tp, rec, start, width=width, weight=0.3, max_steps=max_steps,
                                deadline=time.time() + time_limit, rung_keys=rung_keys, budget=budget)
         except SearchTimeout:
             pass
+
+    if even:
+        parts = []
+        for start in starts:
+            rec = Recorder(teacher, keep, cap // max(1, len(starts)), phase=tp.phase, n_phases=tp.K, uniform=True)
+            run(rec, start)
+            found = rec.states()
+            if found.numel():
+                parts.append(found)
+        return torch.cat(parts) if parts else torch.empty(0)
+    rec = Recorder(teacher, keep, cap, phase=tp.phase, n_phases=tp.K)
+    for start in starts:
+        run(rec, start)
     return rec.states()
+
+
+def beam_states(tp, value_fn, starts: list[torch.Tensor], width: int, max_steps: int, seconds: float, cap: int,
+                rung_keys: bool = False, budget: float | None = None, child_score=None,
+                rerank: int = 1) -> tuple[torch.Tensor, dict]:
+    """The states a beam search with ``value_fn`` keeps, searching ``starts`` one after another for ``seconds`` in
+    all: what a network's own search goes through, to be labelled by its teacher. At most ``cap`` of them, sampled
+    uniformly over everything kept. Also returns the number of searches run and solved and the seconds used.
+    ``child_score`` and ``rerank`` choose the search as in ``phased_beam_search`` (a Q head's picks)."""
+    t0 = time.time()
+    beams: list[torch.Tensor] = []
+    searched = solved = 0
+    for start in starts:
+        if time.time() - t0 >= seconds:
+            break
+        searched += 1
+        try:
+            found = phased_beam_search(tp, value_fn, start, width=width, weight=0.3, max_steps=max_steps,
+                                       deadline=t0 + seconds, rung_keys=rung_keys, budget=budget,
+                                       child_score=child_score, rerank=rerank, on_beam=beams.append)
+            solved += found is not None
+        except SearchTimeout:
+            pass
+    states = torch.cat(beams) if beams else torch.empty(0)
+    if states.numel() and states.shape[0] > cap:
+        states = states[torch.randperm(states.shape[0], device=states.device)[:cap]]
+    return states, {"searched": searched, "solved": solved, "seconds": time.time() - t0}
+
+
+def frontier_states(tp, value_fn, starts: list[torch.Tensor], width: int, max_steps: int, seconds: float,
+                    per_search: float, per_step: int, rung_keys: bool = False, budget: float | None = None,
+                    child_score=None, rerank: int = 1) -> tuple[dict, dict]:
+    """What a network's own beam search sees, step by step, to be labelled by its teacher (docs/search_distribution.md).
+
+    The searches of ``starts`` run one after another until ``seconds`` are used, each for at most ``per_search``
+    seconds (so one lost search cannot use the whole budget). At every step of every search:
+    - ``kept``: ``per_step`` random states of the beam it keeps;
+    - ``free``: one random legal child of each of those (the same order): the region the search is choosing from,
+      before any selection;
+    - ``short``: ``per_step`` random states of each batch it values (with ``child_score``, the children the Q head
+      shortlisted; without, every child).
+    Returns ({"kept", "free", "short"}: states, each (n, dim)) and {"searched", "solved", "capped", "seconds"};
+    ``capped`` counts the searches stopped by ``per_search`` before solving."""
+    t0 = time.time()
+    sets: dict[str, list[torch.Tensor]] = {"kept": [], "free": [], "short": []}
+
+    def valued(x: torch.Tensor) -> torch.Tensor:
+        if x.shape[0]:
+            sets["short"].append(x[torch.randperm(x.shape[0], device=x.device)[:per_step]].clone())
+        return value_fn(x)
+
+    def beam(b: torch.Tensor) -> None:
+        p = b[torch.randperm(b.shape[0], device=b.device)[:per_step]]
+        p = p[~tp.tq.is_goal(p)]
+        if not p.shape[0]:
+            return
+        ph = tp.phase(p)
+        for k in torch.unique(ph).tolist():
+            pk = p[ph == k]
+            legal = tp.legal_all_phase(pk, k) if hasattr(tp, "legal_all_phase") else None
+            n_act = tp.ids[k].shape[0]
+            if legal is None:
+                a = torch.randint(0, n_act, (pk.shape[0],), device=pk.device)
+            else:
+                a = torch.multinomial(legal.float(), 1).reshape(-1)
+            sets["kept"].append(pk.clone())
+            sets["free"].append(tp.tq.step(pk, tp.ids[k][a]))
+
+    searched = solved = capped = 0
+    for start in starts:
+        now = time.time()
+        if now - t0 >= seconds:
+            break
+        searched += 1
+        try:
+            found = phased_beam_search(tp, valued, start, width=width, weight=0.3, max_steps=max_steps,
+                                       deadline=min(t0 + seconds, now + per_search), rung_keys=rung_keys,
+                                       budget=budget, child_score=child_score, rerank=rerank, on_beam=beam)
+            solved += found is not None
+        except SearchTimeout:
+            capped += 1
+    out = {k: (torch.cat(v) if v else torch.empty(0, dtype=torch.uint8)) for k, v in sets.items()}
+    return out, {"searched": searched, "solved": solved, "capped": capped, "seconds": time.time() - t0}
 
 
 @torch.no_grad()

@@ -5,7 +5,8 @@
 
 The ladder is built (from cache) up to the rung, the rung's network is trained, and the
 checkpoint is written next to the rung's cached actions, where the ladder picks it up.
-Training resumes from an existing checkpoint unless --fresh is given.
+Training resumes from an existing checkpoint unless --fresh is given. --target-mode lhbl takes the training
+targets from a best-first search (core/lhbl.py).
 """
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from core.davi import DaviConfig, RungValue  # noqa: E402
+from core.davi import DaviConfig, RungValue, add_target_arguments, target_arguments  # noqa: E402
 from core.ladder import Ladder  # noqa: E402
 from core.perm_model import build_point_model  # noqa: E402
 from core.search import beam_search  # noqa: E402
@@ -66,6 +67,7 @@ def main() -> None:
     ap.add_argument("--beam", type=int, default=4096)
     ap.add_argument("--scramble-len", type=int, default=None, help="scramble length of the test states (default: the puzzle's)")
     ap.add_argument("--weight", type=float, default=0.3, help="weight on the cost so far in the test search (the solver's default)")
+    add_target_arguments(ap)
     args = ap.parse_args()
 
     entry = get_puzzle(args.puzzle)
@@ -92,11 +94,14 @@ def main() -> None:
     ckpt = cache / f"rung{index:02d}_{args.rung}.pt"
     cfg = DaviConfig(res_dim=args.res_dim, num_blocks=args.blocks, batch_size=args.batch,
                      states_per_update=args.states, itrs_per_update=args.itrs, walk_max=args.walk,
-                     lr=args.lr, loss_thresh=args.loss_thresh, force_sync=args.force_sync, max_updates=args.updates)
+                     lr=args.lr, loss_thresh=args.loss_thresh, force_sync=args.force_sync, max_updates=args.updates,
+                     **target_arguments(args))
     if rung.heuristic is not None and not args.fresh:
         # The ladder loads a checkpoint only if it was trained for this rung's current actions.
         value = rung.heuristic
         value.cfg.max_updates = args.updates
+        for key, setting in target_arguments(args).items():
+            setattr(value.cfg, key, setting)
         print(f"resuming from {ckpt} at update {value.update}", flush=True)
     else:
         value = RungValue(q, cfg)

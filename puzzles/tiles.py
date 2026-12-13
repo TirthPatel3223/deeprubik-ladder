@@ -185,7 +185,18 @@ class TableTeacher:
         order = torch.argsort(k)
         self.keys, self.dist = k[order], v[order]
         self.n_states = int(self.keys.shape[0])
-        self.misses = 0
+        self._misses = torch.zeros((), dtype=torch.int64, device=self.keys.device)
+
+    @property
+    def misses(self) -> int:
+        """Lookups that found no state, counted on the GPU and read only here (valuing never waits for the GPU)."""
+        return int(self._misses)
+
+    @misses.setter
+    def misses(self, n: int) -> None:
+        import torch
+
+        self._misses = torch.full((), int(n), dtype=torch.int64, device=self.keys.device)
 
     def value(self, states):
         import torch
@@ -193,7 +204,7 @@ class TableTeacher:
         key = self.tq.pack(states[:, :self.tw.n_slots].contiguous())
         pos = torch.searchsorted(self.keys, key).clamp_(max=self.keys.shape[0] - 1)
         found = self.keys[pos] == key
-        self.misses += int((~found).sum())
+        self._misses += (~found).sum()
         return torch.where(found, self.dist[pos], self.dist.max())
 
 

@@ -105,6 +105,15 @@ class AutoTrainConfig:
     lr: float = 1e-3
     loss_thresh: float = 0.06
     force_sync: int = 4
+    # training targets (core/lhbl.py, DaviConfig): "one_step" is DeepCubeA's value iteration, "lhbl" backs them up
+    # from a best-first search. A run keeps the settings it started with.
+    target_mode: str = "one_step"
+    search_expansions: int = 20
+    search_weight: float = 0.3
+    search_share: float = 0.2
+
+
+TARGET_FIELDS = ("target_mode", "search_expansions", "search_weight", "search_share")
 
 
 # -- measurements --------------------------------------------------------------------------------------
@@ -356,6 +365,7 @@ def autotrain_rung(ladder: Ladder, index: int, cache_dir: str | Path, cfg: AutoT
                 f"(size classes {cfg.size_classes})")
         record = {"fingerprint": fp, "rung": rung.spec.name, "status": "running", "phase": "A", "mixing_length": mix,
                   "walk_max": walk, "res_dim": width, "num_blocks": blocks, "bits": bits, "actions": q.n_actions,
+                  "targets": {k: getattr(cfg, k) for k in TARGET_FIELDS},
                   "repairs": [], "tests": [], "minutes": 0.0, "config": asdict(cfg)}
         if value is not None:
             log(f"  continuing from the existing network ({value.update} updates)")
@@ -366,6 +376,13 @@ def autotrain_rung(ladder: Ladder, index: int, cache_dir: str | Path, cfg: AutoT
                                         walk_max=record["walk_max"], lr=cfg.lr, loss_thresh=cfg.loss_thresh,
                                         force_sync=cfg.force_sync), device)
     value.cfg.walk_max = record["walk_max"]
+    for key, setting in record.get("targets", {}).items():          # records from before the search have none
+        setattr(value.cfg, key, setting)
+    if "targets" in record and record["targets"]["target_mode"] != cfg.target_mode:
+        log(f"  this run started with target_mode {record['targets']['target_mode']} and keeps it")
+    if value.cfg.target_mode != "one_step":
+        log(f"  targets: {value.cfg.target_mode}, {value.cfg.search_expansions} nodes per search, "
+            f"weight {value.cfg.search_weight:g} on the cost so far, share {value.cfg.search_share:g}")
     value.fingerprint = fp
     best_file = cache / f"{stem}.best.pt"
     if extra_states is not None:

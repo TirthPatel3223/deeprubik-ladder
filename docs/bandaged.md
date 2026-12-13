@@ -142,8 +142,10 @@ engine's own move resolution per placement and per pair of pieces.
 - `[measured]` It matched the unmodified engine on 10,000 random states of each variant, with 0 mismatches in
   360,000 resolved moves each, and runs about 100 times faster (0.06 ms against 6.3 ms per move on the plain
   Copter).
-- No flipped edge or twisted corner was judged differently from its untwisted twin. Legality depends only on
-  the shape, as the reduction needs.
+- No flipped edge or twisted corner was judged differently from its untwisted twin on those states. But a
+  twist can decide a move: on the Plus some cut crossings and collisions differ between the twists of one
+  placement (see the batched legality oracle below, which works on poses). The plain Copter has no such fact,
+  so its shape graph, keyed by placements, is exact.
 
 The pipeline verifies the export (`core/partial_io.py`) and then does everything else: loops, generators,
 proof, the home puzzle. It uses no algorithm from the simulator; the simulator's scramble macros, for
@@ -220,16 +222,139 @@ instance, are not read.
 - `get_puzzle("curvy_copter_plus").build()` raises `ExportMissing` with the reason the search stopped. The Plus
   tests that need a complete export are skipped.
 
+**The batched legality oracle** (`puzzles/curvy/oracle.py`) `[measured: tests/test_curvy_oracle.py]`
+- **Why.** The Plus has too many shapes for a table. A learned shape rung trained by DAVI must resolve all 36
+  tokens of every training state, and the memoised resolver takes 0.12 ms a token.
+- **Poses, not placements.** A piece's orientation in its slot can decide whether a turn is blocked (the user,
+  2026-12-04). So the facts are per *pose*: a kind at an exact orientation, a flipped edge or a twisted corner
+  being a pose of its own. The Plus has 696 poses for 500 placements, the plain Copter 264 for 164.
+  - On the Plus, 48 placements cross a cut, at some candidate stop, in some twists and not in others, and 96
+    placement pairs collide in only one of a corner's three twists. The plain Copter has none.
+  - A state is therefore a pose per piece, and the shape rung's goal is the cube shape whatever the twists.
+    The shape counts of section 5 are placement counts; through depth 7 the twist never changed them.
+- **What the engine exports** (Cube_Modeling `tools/export/partial/facts.gen.ts`, format `curvy-facts/2`).
+  The answers to the resolver's questions, each about one pose or one pair of poses:
+  - per pose and axis: does it turn with the cut, straddle it, straddle it deeply;
+  - its stop candidates, and three unlock probes per candidate stop (crossing the other cut at the stop, just
+    past it, just short of it);
+  - per deep straddler and other piece, at every stop: the swept collision. On the Plus there are 5.06 million
+    such questions and 1,695,168 collide; split over 12 processes they take about 8 minutes;
+  - the pose each turn takes each pose to.
+- **How the oracle composes them.** As `resolveTurn` does, in torch, for a batch of states:
+  - one matrix product of the occupied poses with the candidate and probe tables finds the nearest unlocking
+    stop of every axis and direction;
+  - one product with the colliding pairs of every stop, read at the chosen stop, does the sweep test.
+- **Checked.**
+  - Plain Curvy Copter: every shape and every edge of its complete shape graph (253,745 shapes, 2,251,080
+    edges), each piece given a random twist: 0 mismatches.
+  - Plus: 20,000 random-walk states, all 36 tokens each, against the memoised resolver: 720,000
+    resolutions, 0 mismatches; 40,000 next states identical, pose by pose. The resolver itself matched the
+    unmodified engine on 300 of them (10,800 tokens).
+  - Plus: a breadth-first search over states with the oracle alone reaches, depth by depth, exactly the
+    engine's new shapes through depth 7 (530,976 at depth 7). Counting twists, the states grow about 6 times
+    a depth: 22.2 million new states at depth 7.
+  - Plus: on 3,000 states, every legal move can be undone by a token.
+- **Speed** (RTX 5070 Ti laptop GPU, batches of 16,384): 772,000 Plus states a second with all 36 tokens,
+  28 million tokens a second. That is about 3,400 times the memoised resolver and 145,000 times the engine
+  (5.2 ms a token).
+- **Coverage.** The poses come from play (a depth-5 search and 2,000 random walks, then every twist of every
+  placement reached); on the Plus all 500 placements had appeared by depth 4. 14,688 entries of the turn table
+  lead to poses never seen, and the oracle raises if a move would go to one. None was met.
+
+**The Plus's home-shape puzzle without a shape graph** (`puzzles/curvy/plus_home.py`)
+`[measured: tests/test_curvy_oracle.py::test_home_puzzle_moves_are_legal_loops_from_cube_shapes]`
+- The loops come from a *ball* of shapes: a breadth-first search to depth d with the oracle, one state per
+  shape (the one its tree path reaches). Every edge of the ball outside the tree gives the loop
+  `path(u) · m · path(v)⁻¹`, played from home with every move checked. The way back can meet other twists
+  than the shape's own state, since a twist can decide a move.
+- A loop moves the 96 sticker positions of the cube shape the same way from every cube-shape state, because
+  which pieces a turn takes depends only on their placements. Only its legality can depend on the twists.
+  So every home-puzzle move is replayed from 4,096 cube-shape states, spread by 40 rounds of random home
+  moves, and dropped if anything blocks it. None was blocked.
+- Depth 4 (10,121 shapes, 19,436 loops) and depth 6 (179,449 shapes, 374,988 loops) give the same 16
+  generators, the same order, and the same 48 home moves:
+  - the 12 half turns;
+  - 24 jumbling loops of 5 moves, of the form `UF+ BL+ UL BL- UF-` (the simulator's combo, found again);
+  - 12 loops of 7 moves.
+- The group's order is 34,760,066,884,850,153,336,362,699,255,734,575,022,903,065,051,136,000,000,000. That is
+  exactly the plain Curvy Copter's vertex group times 24!: the triangles move freely on their own. That this is
+  the whole vertex group is tested, not proven: going from depth 4 to depth 6 added nothing.
+- It is registered as `curvy_copter_plus_home`. With 48 moves, `scripts/auto.py` needs `--radius 4
+  --propose-radius 4`: a ball of radius 4 holds 1.33 million elements, and radius 6 ran out of 31 GB of RAM.
+
+**The simulator's own scrambles as test states** (`puzzles/curvy/scrambles.py`)
+`[measured: tests/test_curvy_oracle.py::test_the_simulators_scrambles_replay_exactly]`
+- The Plus cannot be scrambled by random turns alone. The simulator scrambles it the user's way: 20 half turns,
+  6 combos and 6 triangle splits in random orientations, two shape shifts, then 15 free jumbling moves
+  (`src/curvy/scramble.ts`, `PLUS_SCRAMBLE`).
+- Cube_Modeling `tools/export/partial/scrambles.gen.ts` writes such scrambles, with each move as applied and the
+  final orientation of every piece. They are test inputs only. The solver never reads the algorithms.
+- 200 scrambles of 253-270 moves (52,983 in all) replay exactly with the oracle:
+  - every move is what the oracle resolves its token to, the same exact turn;
+  - every scramble ends on the simulator's own poses, piece by piece;
+  - none ends at the cube shape.
+
 **Training.** The plain Curvy Copter is one command: `python scripts/auto.py --puzzle curvy_copter`. It has
-not been run yet.
-- The home puzzle the ladder would design for has 72 positions and 48 moves: 12 half turns and 36 loops of
-  5-7 moves.
-- The Plus first needs a shape walk that works without the whole table (section 6).
+not been run yet. Its home puzzle has 72 positions and 48 moves: 12 half turns and 36 loops of 5-7 moves.
+
+The Plus is three pieces:
+1. the shape rung, `scripts/train_curvy_shape.py`;
+2. the home ladder, `scripts/auto.py --puzzle curvy_copter_plus_home --radius 4 --propose-radius 4`;
+3. the solver that joins them, `puzzles/curvy/plus_solver.py`.
+
+`scripts/test_curvy_plus.py` tests the whole solver on the simulator's scrambles. It replays every solution
+with the oracle and requires one colour per face at the end.
+
+**The Plus's home ladder** (2026-12-04) `[measured: data/auto/curvy_copter_plus_home/auto_r4_cap64/report.md]`
+- The designer's first ladder had one learned rung for the petals and triangles together, about 2¹⁰²
+  cosets on 473 macros. In 37 minutes (14 updates, half of them sharing the GPU) it solved none of its test
+  states.
+- With macro rungs capped at 2⁶⁴ (`--max-macro-rung-bits 64`), the designer splits it, and every rung trains:
+
+| # | Rung | Kind | Actions (cost) | Trained | Final test |
+|---|---|---|---|---|---|
+| 0 | edge flips | table, 4,096 cosets | 12 half turns | | |
+| 1 | triangles | learned, ~2⁵¹·⁵ | 473 macros (4-8) | 85 min, mixes in 19 actions | 64/64, 50.0 moves, 2.3 s |
+| 2 | petals | learned, ~2⁵⁰·⁵ | 128 macros (12-20) | 40 min, mixes in 114 actions | 64/64, 202.0 moves, 1.2 s |
+| 3 | corner places | table, 40,320 cosets | 630 macros | | |
+| 4 | corner twists | table, 2,187 cosets | 632 macros | | |
+
+- Acceptance on the home puzzle: **PASS**, 50/50 states of 2,000-5,000 random home moves, 3.5 s each. Mean
+  physical cost per rung: 6.2, 49.8, 198.7, 35.4 and 45.8 moves, about 336 in all before shortening.
+- The petal rung costs the most: its pure petal macros are 3-cycles of 12-20 moves.
+
+**The Plus's shape rung** (`scripts/train_curvy_shape.py`, masked DAVI, 1000×4 PoseSetNet, RTX 5070 Ti)
+`[measured: data/partial/curvy_copter_plus/shape_davi.log.txt]`
+- Run 1, walks of up to 60 legal moves from home: 315 updates in 77 minutes. Greedy descent solves 85% of
+  fresh walk states. A beam of width 2,000 takes 167 of the 200 test scrambles to the cube shape.
+- The shape rung's goal is every cube-shape state, but run 1's walks all began at the one solved state. A
+  scrambled cube-shape state has other twists, and twists can unblock moves: walks from such states see 15.6
+  legal moves at first, against about 11 from home.
+- Run 2 resumes it with walks of up to 80 moves. They start from 200,000 random cube-shape states, each made
+  by 30 random home-puzzle moves (`plus_home.cube_shape_pool`), so nothing comes from outside. 469 updates in
+  100 minutes.
+  - On 50 separate simulator scrambles (seed 9000, never the test set), a beam of 2,000 reached the cube shape
+    from 45 at the start of run 2 and from 49 from update 520 on.
+  - On deep random scrambles (40,000 proposals), it reached the cube shape from 0-2 of 4, in about 60 moves.
+    Those states lie well beyond the walks' depth.
+
+**The whole solver on the simulator's scrambles** (2026-12-04)
+`[measured: scripts/test_curvy_plus.py --n 200 --widen 2; data/partial/curvy_copter_plus/test_full_u784.json;
+tests/test_curvy_plus_solver.py]`
+- **200 of 200 solved.** Every solution was replayed with the oracle, every move a token's turn, and ended
+  with one colour per face.
+- Length: 279.3 moves on average (sd 25.7, 220-345). That is 15.0 for the shape walk (9-20), then the home
+  ladder: edges 5.8, triangles 50.2, petals 138.3, corner places 34.8, corner twists 44.6. Shortening removes
+  only 1.1 moves.
+- Time: 1.7 s a state on average, 50.6 s at most.
+- The shape beam of width 2,000 sufficed for 188 states; 11 needed 10,000 and one 50,000.
+- With run 1's network, 19 of the first 20 were solved, and 167 of the 200 reached the cube shape at width
+  2,000.
 
 ## 6. Limits
 
 - **The shape graph must fit in memory.** It is enumerated exactly, and the Curvy Copter Plus does not fit
-  (section 5). Three ways around that were measured. Only the third remains, and it is not built:
+  (section 5). Three ways around that were measured. The third is built and solves the Plus (section 5):
   1. **A coarser exact key**: a function of the shape that decides the legal moves and changes consistently
      with them. None is in sight.
      - On the plain Curvy Copter there is none. Its coarsest such partition, refined over the whole graph,
@@ -258,16 +383,18 @@ not been run yet.
        depth 8, with 30 to 57 of the 96 stickers off home. From none of them did a beam of 100 or of 1000 reach
        the depth-8 ball within 300 steps; each scramble took 4.5 s and 40 s respectively.
        `[measured: Cube_Modeling tools/export/partial/beam.gen.ts]`
-  3. **A learned shape rung**, the route that remains:
-     - A value network over shapes, trained by DAVI with a blocked move as a self-loop, guides the same beam
-       search into the exact ball.
-     - The loops come from the edges inside the ball and are sifted as before. Whether they generate the
-       whole vertex group is then tested, not proven. A deep scramble's loop falls outside a proper subgroup
-       with probability at least 1/2, so n such loops all inside leave a chance of at most 2⁻ⁿ.
-     - It first needs a fast legality oracle, because DAVI expands every state by every move. The memoised
-       resolver, at 0.12 ms per token on the Plus, would take days for one training run.
-     - So the resolver's per-placement and per-pair facts would be ported to batched tensor code, and checked
-       against the engine as the resolver itself was.
+  3. **A learned shape rung**:
+     - A value network over poses, trained by DAVI, guides a beam search all the way to the cube shape. No
+       ball is needed at solve time.
+     - The loops come from the edges inside a ball of shapes and are sifted as before. Whether they generate
+       the whole vertex group is then tested, not proven. A deep scramble's loop falls outside a proper
+       subgroup with probability at least 1/2, so n such loops all inside leave a chance of at most 2⁻ⁿ.
+     - DAVI takes the minimum over legal children only, and the search uses the same mask (the user's
+       decision, 2026-12-03). The networks are MLP teachers over the flat shape; the token network distils
+       from them.
+     - It needs a fast legality oracle, because DAVI expands every state by every token. That oracle is
+       built and checked (section 5, the batched legality oracle). `scripts/train_curvy_shape.py` trains
+       the shape rung with `core/masked_davi.py`.
 - **Shape first is not optimal.** An optimal solution can interleave jumbling and permuting. Choosing among
   several shortest shape walks, or a single network over the full state, would shorten solutions.
 - **The meet-in-the-middle radius counts home moves, not move costs.** Otherwise the ball would fill with

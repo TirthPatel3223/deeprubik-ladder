@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core.acceptance import AcceptanceConfig  # noqa: E402
 from core.auto import AutoConfig, run_auto  # noqa: E402
 from core.autotrain import AutoTrainConfig  # noqa: E402
+from core.davi import add_target_arguments, target_arguments  # noqa: E402
 from puzzles.registry import add_puzzle_arguments, entry_from_args  # noqa: E402
 
 
@@ -48,6 +49,7 @@ def main() -> None:
     ap.add_argument("--rung-minutes", type=float, default=t.max_minutes, help="training cap per learned rung")
     ap.add_argument("--round-minutes", type=float, default=t.round_minutes, help="training between two tests")
     ap.add_argument("--test-states", type=int, default=t.test_states, help="test states per learned rung")
+    add_target_arguments(ap)
     ap.add_argument("--repair-rounds", type=int, default=AutoConfig.repair_rounds)
     ap.add_argument("--accept-n", type=int, default=a.n_states)
     ap.add_argument("--accept-seed", type=int, default=a.seed, help="seed of the acceptance scrambles")
@@ -65,7 +67,7 @@ def main() -> None:
                      max_rung_mixing=args.max_rung_mixing,
                      repair_rounds=args.repair_rounds, stop_after=args.stop_after,
                      train=replace(t, max_minutes=args.rung_minutes, round_minutes=args.round_minutes,
-                                   test_states=args.test_states),
+                                   test_states=args.test_states, **target_arguments(args)),
                      accept=replace(a, n_states=args.accept_n, seed=args.accept_seed, time_limit=args.accept_time_limit,
                                     extended_time_limit=args.accept_extended_time_limit))
     summary = run_auto(entry, args.out, cfg)

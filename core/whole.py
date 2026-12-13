@@ -298,7 +298,8 @@ def phased_beam_search(tw: TorchWhole, value_fn: ValueFn, start: torch.Tensor, w
                        budget: float | None = None,
                        child_score: Callable[[torch.Tensor, int, torch.Tensor], torch.Tensor] | None = None,
                        rerank: int = 1, rung_keys: bool = False,
-                       phase_first: bool | float = 0.125) -> tuple[list[int], float] | None:
+                       phase_first: bool | float = 0.125,
+                       on_beam: Callable[[torch.Tensor], None] | None = None) -> tuple[list[int], float] | None:
     """Beam search on the whole puzzle in which each state is expanded with its own phase's actions.
 
     Otherwise as core.search.beam_search: duplicates are dropped (64-bit hash), children are scored by
@@ -335,7 +336,10 @@ def phased_beam_search(tw: TorchWhole, value_fn: ValueFn, start: torch.Tensor, w
       toy ladder still optimal on 30/30 states (tests/test_whole.py).
     - True: the most advanced phase first, then f (the ladder solver's order). Also 16/16 on the 5x5x5, but with the
       exact value optimal on only 8 of 30 toy states (4.8 moves longer on a mean of 12.3).
-    - False: by f alone (the search before 2026-12-01)."""
+    - False: by f alone (the search before 2026-12-01).
+
+    ``on_beam(states)`` is given every beam the search keeps (the states it goes on to expand), for training on them
+    (core/distill.py); it does not change the search."""
     tq = tw.tq
     if rung_keys:
         # A hash of its own over the whole-puzzle slots: a TorchPair's tq.hash reads only the visible half. In the
@@ -482,6 +486,8 @@ def phased_beam_search(tw: TorchWhole, value_fn: ValueFn, start: torch.Tensor, w
             pool = tuple(x[keep if keep.numel() else order[:1]] for x in pool)
         beam, g, par, act, bh = pool[0], pool[1], pool[2], pool[3], pool[4]
         del pool
+        if on_beam is not None:
+            on_beam(beam)
         parents.append(par.cpu()); actions.append(act.cpu())
         # merge the new beam into the expanded set, keeping the cheapest cost per state
         all_h = torch.cat([visited, bh])

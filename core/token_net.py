@@ -300,16 +300,17 @@ class TokenValue:
         return torch.cat(out) if out else torch.empty(0, device=states.device)
 
     def q_values(self, parents: torch.Tensor, k: int, kids: torch.Tensor | None = None,
-                 grad: bool = False) -> tuple[torch.Tensor, torch.Tensor]:
+                 grad: bool = False, encoded: tuple | None = None) -> tuple[torch.Tensor, torch.Tensor]:
         """Q(s,a) (n, A_k) and r(s) (n,) for parents in phase k; ``kids`` = ``step_all_phase(parents, k)``.
-        A child at the goal gets exactly c(a)."""
+        A child at the goal gets exactly c(a). ``encoded`` = (view, vis, h, pooled, r) of the parents, when the
+        caller has already run the encoder on them (training V and Q from one pass)."""
         tp = self.tp
         if kids is None:
             kids = tp.step_all_phase(parents, k)
         x, h_child = tp.child_features(parents, kids, k, self.baseline, home=self.net.cfg.home)
-        view, vis = self.inputs(parents)
+        view, vis = self.inputs(parents) if encoded is None else encoded[:2]
         with torch.set_grad_enabled(grad), self._autocast():
-            h, pooled, r = self.net.encode(view, vis)
+            h, pooled, r = self.net.encode(view, vis) if encoded is None else encoded[2:]
             a = self.net.advantage(view, k, h, pooled, x, vis)
         cost = tp.costs[k][None, :]
         q = cost + h_child + r[:, None] + a
