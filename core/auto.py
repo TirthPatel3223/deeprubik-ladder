@@ -26,7 +26,7 @@ from __future__ import annotations
 import json
 import math
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
@@ -53,6 +53,7 @@ class AutoConfig:
                                                 # with single moves (core/discover.py); None: no cap
     max_macro_rung_bits: float | None = None    # ... and on a learned rung solved with macros
     max_rung_mixing: int | None = None          # ... and on the random actions a learned rung's walks need to mix
+    min_rung_mixing: int | None = None          # a learned rung's macros are the cheapest that still mix the walks in this many
     repair_rounds: int = 2
     repair_minutes: float = 60.0          # training per failing rung and repair round
     stop_after: str | None = None         # "build": design and build the ladder (macros, phases, exact tables), train
@@ -75,6 +76,19 @@ def _tee(log: Callable[[str], None] | None, path: Path) -> Callable[[str], None]
     return both
 
 
+def _locality(specs: list[RungSpec], cfg: AutoConfig, log) -> list[RungSpec]:
+    """Rule 7: a learned rung whose actions are chosen by the designer picks the loosest macros whose walks still
+    mix in ``cfg.min_rung_mixing`` actions (core.ladder.Ladder._support_cap)."""
+    if cfg.min_rung_mixing is None:
+        return specs
+    from dataclasses import replace
+    out = [replace(s, min_mixing=cfg.min_rung_mixing)
+           if (s.mode == "learned" and s.action_words is None and s.classes is None and s.min_mixing is None
+               and s.max_support is None) else s for s in specs]
+    log(f"ladder: rule 7, a learned rung's macros are the cheapest whose walks mix in at least {cfg.min_rung_mixing} actions")
+    return out
+
+
 def _design(entry, model, structure, out: Path, cfg: AutoConfig, log) -> list[RungSpec]:
     """The rung specification, from ladder.json if a previous run wrote one for this puzzle and source."""
     path = out / "ladder.json"
@@ -84,7 +98,7 @@ def _design(entry, model, structure, out: Path, cfg: AutoConfig, log) -> list[Ru
         saved = json.loads(path.read_text())
         if saved.get("puzzle_fingerprint") == fp and saved.get("source") == source and saved.get("radius") == cfg.radius:
             log(f"ladder: {len(saved['specs'])} rungs from {path}")
-            return specs_from_json(saved["specs"])
+            return _locality(specs_from_json(saved["specs"]), cfg, log)
         log(f"ladder: {path} is for another puzzle or design: set aside as {retire(path, None).name}")
     if cfg.ladder == "auto":
         from core.discover import propose_ladder
@@ -112,6 +126,7 @@ def _design(entry, model, structure, out: Path, cfg: AutoConfig, log) -> list[Ru
         if cfg.ladder not in ladders:
             raise KeyError(f"{entry.title} has no ladder {cfg.ladder!r}; it has {sorted(ladders)} (or use 'auto')")
         specs = list(ladders[cfg.ladder])
+    specs = _locality(specs, cfg, log)
     _save_design(path, entry, fp, source, cfg.radius, specs)
     for i, s in enumerate(specs):
         log(f"  rung {i}: {s.name:20s} {s.mode:8s} features {s.features}")
@@ -226,12 +241,24 @@ def run_auto(entry, out_dir: str | Path | None = None, cfg: AutoConfig | None = 
         return summary
 
     training: dict = {}
-    for i in range(len(ladder.rungs)):
+    i = 0
+    while i < len(ladder.rungs):
         if ladder.rungs[i].spec.mode == "learned":
             ladder, record = autotrain_rung(ladder, i, rungs_dir, cfg.train, set_spec=set_spec, log=log)
+            if record.get("status") == "needs_counter":
+                # rung i's bridge is a coset label that an earlier rung can keep in step (core/label.py): that rung gets a
+                # counter slot, trains again, and the run goes on from it (the rungs between it and i keep their networks)
+                j = record["counter"]["rung"]
+                log(f"=== rung {j} [{ladder.rungs[j].spec.name}] gets a counter slot ({record['counter']['label']['name']}, "
+                    f"{record['counter']['label']['n']} classes); the run goes back to it")
+                ladder = set_spec(j, replace(ladder.specs[j], counter=record["counter"]["label"]))
+                training.pop(ladder.rungs[j].spec.name, None)
+                i = j
+                continue
             training[ladder.rungs[i].spec.name] = record
             summary["stages"]["train"] = {k: _train_brief(v) for k, v in training.items()}
             save_summary()
+        i += 1
     if not ladder.ready():
         summary["verdict"] = "FAIL"
         log("the ladder is not complete after training")

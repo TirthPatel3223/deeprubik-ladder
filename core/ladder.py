@@ -56,6 +56,8 @@ class RungFailure(LookupError):
     * ``outside_table``: the state is not in the rung's exact table, so its actions do not reach it
       (a coverage gap: more search cannot help);
     * ``search_exhausted``: every beam search of the schedule ended without reaching the goal;
+    * ``outside_reach``: the state is outside what the rung's actions reach, and its bridge words (core/reach.py) do not
+      carry it in;
     * ``timeout``: the deadline passed first.
     """
 
@@ -72,6 +74,12 @@ class RungSpec:
     mode: str = "table"                  # "table" (exact) or "learned" (value network)
     max_actions: int = 128               # cheapest distinct moves to start from
     max_cost: int | None = None          # ignore candidates costlier than this
+    min_mixing: int | None = None        # learned rung: the loosest support cap whose walks still mix in at least this many
+                                         # random actions (7 is the quickest rung that has trained; rung 1 of the Skewby
+                                         # mixed in 2 and no network followed it); the cap is chosen when the actions are selected
+    max_support: int | None = None       # ignore macros that disturb more of the rung's slots than this at the goal:
+                                         # macros that move nearly every slot mix the walks in 2-3 actions and leave a
+                                         # value network nothing to follow (``min_mixing`` makes the designer pick it)
     schreier_cost: int = 40              # budget for cheap Schreier generators passed on
     check_sample: int = 60               # cheapest unused moves tested first, with the witnesses
     check_witnesses: int = 60            # the longest candidates: the random Schreier generators
@@ -84,6 +92,15 @@ class RungSpec:
     classes: list[int] | None = None
     action_words: list[list[int]] | None = None
     bits: float | None = None            # log2 of the rung's coset count, when the design knows it exactly
+    counter: dict | None = None         # learned rung: a counter slot appended to its features (core/label.py): the label of a coset
+                                         # that a later rung's actions cannot change and this rung's can, so that this rung ends with
+                                         # the label at 0 and the later rung needs no bridge. Not part of the later rungs' fingerprints:
+                                         # their actions and networks do not depend on it.
+    bridge_words: list[list[int]] | None = None  # learned rung: words that keep the earlier rungs solved and carry a state its
+                                         # actions cannot reach into the set they can (core/reach.py). They are applied before
+                                         # the rung's search, not added to its actions: a value network does not learn which
+                                         # coset a state is in (a twist sum mod 3 is a parity), and an action of 262 moves
+                                         # distorts its one-step targets
 
 
 def specs_to_json(specs: Sequence[RungSpec]) -> list[dict]:
@@ -110,6 +127,7 @@ class Rung:
     quotient: Quotient
     table: CosetTable | None = None
     heuristic: object | None = None      # set by the learned-rung trainer
+    bridger: object | None = None        # core.reach.Bridger, when the spec has bridge_words
     info: dict = field(default_factory=dict)
 
 
@@ -121,6 +139,16 @@ def _signature(features: Sequence[Feature], table: np.ndarray) -> bytes:
         parts.append(src.tobytes())
         parts.append(lut.tobytes())
     return b"".join(parts)
+
+
+def feature_support(features: Sequence[Feature], table: np.ndarray) -> int:
+    """How many of the rung's slots a move disturbs when it is applied at the goal."""
+    n = 0
+    for f in features:
+        src, lut = f.transition(table)
+        goal = np.asarray(f.goal).astype(np.int64)
+        n += int((lut[np.arange(len(goal)), goal[src]] != goal).sum())
+    return n
 
 
 def _identity_signature(features: Sequence[Feature], n: int) -> bytes:
@@ -180,6 +208,11 @@ class Ladder:
                              spec.check_witnesses, spec.check_candidates, spec.max_bridges, spec.pool_cap)
             if spec.classes is not None or spec.action_words is not None:
                 actions = digest(actions, spec.classes, spec.action_words)
+            if spec.counter:
+                actions = digest(actions, "counter", spec.counter)      # this rung's network sees the slot; later rungs' chain does not
+            if spec.max_support is not None or spec.min_mixing is not None:
+                # min_mixing joins the digest only when set, so a run that used max_support alone keeps its fingerprint
+                actions = digest(actions, "support", spec.max_support, *([] if spec.min_mixing is None else [spec.min_mixing]))
             table = digest("table", actions, spec.max_states) if spec.mode == "table" else None
             # The next pool uses this rung's actions only through the Schreier words of its table.
             nxt = digest("pool", pool, i, feats, spec.mode, (actions, spec.schreier_cost) if spec.mode == "table" else None)
@@ -194,14 +227,21 @@ class Ladder:
         for rung in self.rungs:
             fp = rung.info.get("fingerprint", {})
             h = rung.heuristic
-            parts.append((fp.get("actions"), fp.get("table"), None if h is None else (h.update, h.itr)))
+            part = (fp.get("actions"), fp.get("table"), None if h is None else (h.update, h.itr))
+            parts.append(part + (rung.spec.bridge_words,) if rung.spec.bridge_words else part)
         return digest("ladder", parts)
 
     # -- features ----------------------------------------------------------------
     def _features(self, spec: RungSpec) -> list[Feature]:
         if spec.classes is not None:
-            return [self.structure.class_feature(fs[0], spec.classes) for fs in spec.features]
-        return [self.structure.feature(*fs) for fs in spec.features]
+            feats = [self.structure.class_feature(fs[0], spec.classes) for fs in spec.features]
+        else:
+            feats = [self.structure.feature(*fs) for fs in spec.features]
+        if spec.counter:
+            from core.label import CounterFeature
+
+            feats.append(CounterFeature.from_json(self.structure, spec.counter))
+        return feats
 
     def _fixes(self, features: Sequence[Feature], tables: np.ndarray) -> np.ndarray:
         """Which permutations leave the goal value of every feature unchanged."""
@@ -220,11 +260,66 @@ class Ladder:
             self.log(f"primitive ball of radius {self.mitm_radius}: {len(tables):,} elements ({time.time() - t0:.1f} s)")
         return self._ball
 
+    def _walk_mixing(self, feats: list[Feature], words: list[Word]) -> int:
+        """Random actions after which walks from the goal look well mixed, for these moves (with their inverses)
+        on the rung's slots (core.autotrain.match_curve, the measure the trainer sizes its walks by)."""
+        import torch
+
+        from core.autotrain import match_curve, mixing_length
+        from core.quotient import TorchQuotient
+
+        model = self.model
+        sig = lambda w: _signature(feats, model.compile(w))  # noqa: E731
+        out: list[Word] = []
+        seen: dict[bytes, int] = {}
+        for w in words:
+            for cand in (w, self.alg.invert(w)):
+                sg = sig(cand)
+                if sg not in seen:
+                    seen[sg] = len(out)
+                    out.append(cand)
+        actions = ActionSet.from_words(model, out)
+        actions.inverse = np.array([seen[sig(self.alg.invert(w))] for w in out], dtype=np.int64)
+        q = Quotient(feats, actions)
+        return mixing_length(match_curve(TorchQuotient(q, torch.device("cpu")), n_walks=1024, max_len=300))
+
+    def _support_cap(self, spec: RungSpec, feats: list[Feature], by_sig: dict[bytes, Word],
+                     supports: dict[bytes, int]) -> int:
+        """The loosest cap on a macro's support (slots it disturbs at the goal) whose cheapest ``max_actions``
+        moves still mix the walks in at least ``spec.min_mixing`` actions. Walks that mix in 2 give a value
+        network nothing to follow: it learns the last few steps and a beam search wanders in the rest. The
+        cheapest moves are the most scrambling ones, so the cap takes the cheapest of the more local ones."""
+        cost = self.model.word_cost
+        levels = sorted(set(supports.values()))
+        order = sorted(by_sig, key=lambda sg: (cost(by_sig[sg]), by_sig[sg]))
+
+        def mixing_at(cap: int) -> int:
+            words = [by_sig[sg] for sg in order if supports[sg] <= cap][:spec.max_actions]
+            return self._walk_mixing(feats, words)
+
+        lo, hi = 0, len(levels) - 1                    # the largest level index whose mixing is high enough
+        best = None
+        measured: dict[int, int] = {}
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            measured[levels[mid]] = mixing_at(levels[mid])
+            if measured[levels[mid]] >= spec.min_mixing:
+                best, lo = mid, mid + 1
+            else:
+                hi = mid - 1
+        cap = levels[best if best is not None else 0]
+        self.log(f"  locality: walks need to mix in {spec.min_mixing}+ actions; support cap {cap} of "
+                 f"{levels[0]}..{levels[-1]} (mixing {measured.get(cap, mixing_at(cap))}; measured "
+                 f"{', '.join(f'{k}: {v}' for k, v in sorted(measured.items()))})")
+        return cap
+
     def _select_actions(self, spec: RungSpec, feats: list[Feature], pool: list[Word]) -> ActionSet:
         """Cheapest distinct moves of the rung, completed so that they generate what the pool does."""
         model = self.model
         ident_sig = _identity_signature(feats, model.n)
         by_sig: dict[bytes, Word] = {}
+        supports: dict[bytes, int] = {}
+        auto_cap = spec.min_mixing is not None and spec.max_support is None and spec.mode == "learned"
         cost = model.word_cost                         # len(w) unless the puzzle's moves have costs
         pool = sorted(pool, key=cost)
         if len(pool) > spec.pool_cap:
@@ -236,9 +331,18 @@ class Ladder:
             if spec.max_cost is not None and cost(w) > spec.max_cost:
                 break
             for cand in (w, self.alg.invert(w)):
-                sig = _signature(feats, model.compile(cand))
+                table = model.compile(cand)
+                sig = _signature(feats, table)
                 if sig != ident_sig and sig not in by_sig:
+                    if spec.max_support is not None or auto_cap:
+                        sup = feature_support(feats, table)
+                        if spec.max_support is not None and sup > spec.max_support:
+                            continue
+                        supports[sig] = sup
                     by_sig[sig] = cand
+        if auto_cap and by_sig:
+            cap = self._support_cap(spec, feats, by_sig, supports)
+            by_sig = {sg: w for sg, w in by_sig.items() if supports[sg] <= cap}
         ordered = sorted(by_sig.values(), key=lambda w: (cost(w), w))
         if not ordered:
             raise RuntimeError(f"rung {spec.name}: no candidate move changes its features")
@@ -353,11 +457,18 @@ class Ladder:
                 self.log(f"  actions: the subgroup's {len(actions)} moves, costs "
                          f"{int(actions.costs.min())}..{int(actions.costs.max())}")
             else:
-                actions = self._select_actions(spec, feats, pool)
+                # the counter slot is not a piece of the puzzle: the moves are chosen on the rung's pieces, as without it
+                actions = self._select_actions(spec, [f for f in feats if not getattr(f, "is_counter", False)], pool)
             self.log(f"  (selection took {time.time() - t0:.1f} s)")
 
         quotient = Quotient(feats, actions, name=spec.name)
         rung = Rung(spec=spec, features=feats, actions=actions, quotient=quotient)
+        if spec.bridge_words and spec.mode == "learned":
+            from core.reach import Bridger
+
+            rung.bridger = Bridger(model, quotient, self.alg, [tuple(w) for w in spec.bridge_words])
+            self.log(f"  {len(spec.bridge_words)} bridge words of "
+                     f"{', '.join(str(model.word_cost(tuple(w))) for w in spec.bridge_words)} moves, applied before the search")
         rung.info["fingerprint"] = dict(fp)
         rung.info["legacy"] = legacy
 
@@ -471,6 +582,19 @@ class Ladder:
             q = rung.quotient
             name = rung.spec.name
             vec = q.project(lab)
+            bridge_cost = 0
+            if rung.bridger is not None:
+                plan = rung.bridger.plan(vec)
+                if plan is None:
+                    raise RungFailure(name, "outside_reach",
+                                      f"rung {name}: state is outside what its actions reach, and its bridge words do not carry it in")
+                for a in plan:
+                    word = rung.bridger.words[a]
+                    lab = lab[self.model.compile(word)]
+                    pieces.append(word)
+                    bridge_cost += rung.bridger.costs[a]
+                if plan:
+                    vec = q.project(lab)
             if rung.table is not None:
                 acts = table_solve(q, rung.table, vec)
                 if acts is None:
@@ -485,7 +609,7 @@ class Ladder:
                     raise RungFailure(name, "search_exhausted", f"rung {name}: search found no solution")
             else:
                 raise RuntimeError(f"rung {name} has no table and no trained heuristic")
-            cost = 0
+            cost = bridge_cost
             for a in acts:
                 lab = lab[rung.actions.tables[a]]
                 pieces.append(rung.actions.words[a])
@@ -512,6 +636,39 @@ class Ladder:
         """True when every rung of the specification is built and has a table or a trained network."""
         return len(self.rungs) == len(self.specs) and all(r.table is not None or r.heuristic is not None for r in self.rungs)
 
+    def bridge_candidates(self, index: int, n: int, seed: int = 0, min_depth: int = 5, max_depth: int = 14,
+                          time_limit: float | None = 120.0) -> list[Word]:
+        """Words that keep rungs 0 .. index-1 solved but do what the pool of candidate words never does: random
+        short scrambles of the whole puzzle followed by the solution of rungs 0 .. index-1, as one word. The
+        earlier rungs solve colour patterns, so which of several look-alike pieces ends up where is left to the
+        path they take, and a word like this lands in any coset of the rung that the real scrambles reach. They
+        are as long as the earlier rungs' solutions of a short scramble (on Skewby Copter Plus rung 6 about one in
+        five changes the twist sum, the shortest of 98 cost 429 and none cost under 400; scrambles of 4 or fewer
+        moves give words of 0-44 that change nothing), so the shortest of many is the one to use. Returns the simplified words, the shortest first."""
+        puzzle = self.model.puzzle
+        fixed = [f for r in self.rungs[:index] for f in r.features]
+        rng = np.random.default_rng(seed)
+        found: dict[bytes, Word] = {}
+        failures = 0
+        while len(found) < n and failures < 2 * n:
+            depth = int(rng.integers(min_depth, max_depth + 1))
+            scramble = rng.integers(0, puzzle.num_moves, size=depth).tolist()
+            state = puzzle.apply_word(puzzle.goal, scramble)
+            deadline = None if time_limit is None else time.time() + time_limit
+            try:
+                _, pieces, _ = self.descend(self.structure.decode(state), upto=index, deadline=deadline,
+                                            schedule=SearchSchedule.standard())
+            except RungFailure:
+                failures += 1
+                continue
+            word = self.alg.simplify(self.alg.concat(tuple(scramble), *pieces))
+            table = self.model.compile(word)
+            if not self._fixes(fixed, table[None, :])[0] or not len(word):
+                failures += 1
+                continue
+            found.setdefault(table.tobytes(), word)
+        return sorted(found.values(), key=lambda w: (self.model.word_cost(w), w))
+
     def sample_rung_states(self, index: int, n: int, seed: int = 0, min_depth: int = 2000, max_depth: int = 5000,
                            time_limit: float | None = 120.0, max_failures: int | None = None) -> np.ndarray:
         """Feature vectors of rung ``index`` exactly as the solver meets them: random scrambles of the whole
@@ -532,7 +689,10 @@ class Ladder:
             state = puzzle.apply_word(puzzle.goal, rng.integers(0, puzzle.num_moves, size=depth).tolist())
             deadline = None if time_limit is None else time.time() + time_limit
             try:
-                lab, _, _ = self.descend(self.structure.decode(state), upto=index, deadline=deadline)
+                # the escalating schedule the solver and the acceptance test use: a rung that a 4,096-wide beam loses
+                # on one scramble in seven is retried wider, not counted as a failed scramble
+                lab, _, _ = self.descend(self.structure.decode(state), upto=index, deadline=deadline,
+                                         schedule=SearchSchedule.standard())
             except RungFailure as err:
                 failures += 1
                 self.log(f"  sampling states for rung {index}: an earlier rung failed ({err}); drawing another scramble")

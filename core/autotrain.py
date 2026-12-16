@@ -21,6 +21,14 @@ When to stop
     nothing has been solved by then (on the Maltese colour rung the first test of the whole set took 16
     minutes against 5 of training), so testing never dominates; the final test stops after 8 failed states.
     A network that solves every state is always tested on all of them.
+Reach
+    Before training, the test states (what the earlier rungs really leave) are checked against the group the rung's
+    actions generate (core/reach.py). A state the actions cannot reach can never be solved, however long the network
+    trains: Skewby Copter Plus rung 6 stood at 37.5% because its actions keep the corner twist sum at 0 and two
+    scrambles in three leave another. The rung then gets bridge words (short scrambles plus the earlier rungs'
+    solutions of them, ``Ladder.bridge_candidates``) that the solver applies before the rung's search; the tests are
+    run on the bridged states, and the network, trained on the rung's own actions, is not retrained for them.
+    (As actions the bridge was tried first: the value network cannot learn which coset a state is in.)
 Repairs
     If the share of solved test states stops rising in phase A, the autopilot changes, in order: the walk
     length (x1.5, twice); the action set (twice the cheapest moves and twice the moves that leave the cheap
@@ -85,6 +93,11 @@ class AutoTrainConfig:
     walk_min: int = 10
     walk_cap: int = 400
     walk_growth: float = 1.5
+    # before training: can the rung's actions reach the test states? (core/reach.py)
+    reach_check: bool = True
+    reach_candidates: int = 40          # bridging words drawn per round (each is a scramble and its solution by the earlier rungs)
+    reach_max_bridges: int = 4          # bridging words kept at most
+    reach_counter: bool = True          # a gap that is a homomorphism of the move group: a counter slot in an earlier rung (core/label.py)
     # repairs, tried in this order
     max_walk_repairs: int = 2
     action_growth: int = 2
@@ -247,9 +260,10 @@ def rung_bits(ladder: Ladder, rung) -> float | None:
     if getattr(rung.spec, "bits", None) is not None:
         return float(rung.spec.bits)                 # exact, from the design (a subgroup rung)
     actions = rung.actions
+    feats = [f for f in rung.features if not getattr(f, "is_counter", False)]        # a counter slot adds no pieces
     if actions.group_order is None:
-        actions.group_order = _group_order(_restricted_perms(ladder.model, rung.features, actions.tables))
-    return estimated_bits(rung.features, actions, orbit_links(ladder.model, ladder.structure))
+        actions.group_order = _group_order(_restricted_perms(ladder.model, feats, actions.tables))
+    return estimated_bits(feats, actions, orbit_links(ladder.model, ladder.structure))
 
 
 def size_class(bits: float | None, cfg: AutoTrainConfig) -> tuple[int, int]:
@@ -325,8 +339,9 @@ def autotrain_rung(ladder: Ladder, index: int, cache_dir: str | Path, cfg: AutoT
         return ladder, record
 
     # -- test states, as the solver meets them -----------------------------------------------------------
+    counters = [s.counter for s in ladder.specs[:index + 1] if s.counter]      # the earlier rungs' tests change with them
     key = digest("states", rung.info["fingerprint"]["pool"], [feature_key(f) for f in rung.spec.features],
-                 cfg.test_states, cfg.final_states, cfg.seed, cfg.min_depth, cfg.max_depth)
+                 cfg.test_states, cfg.final_states, cfg.seed, cfg.min_depth, cfg.max_depth, *(["counters", counters] if counters else []))
     test = final = None
     if states_file.exists():
         with np.load(states_file) as z:
@@ -344,6 +359,48 @@ def autotrain_rung(ladder: Ladder, index: int, cache_dir: str | Path, cfg: AutoT
     if extra_states is not None and len(extra_states):
         test = np.concatenate([test, extra_states])
         log(f"  {len(extra_states)} states the solver failed on are added to the test states")
+
+    # -- can the rung's actions reach those states? ----------------------------------------------------------
+    # The states the earlier rungs leave are what the rung is tested on, after its bridge words (core/reach.py) have
+    # carried the ones its actions cannot reach into the set they can. The network is trained on its own actions only.
+    bridge_info = None
+    if cfg.reach_check and rung.spec.action_words is None:
+        from core.reach import close_gap
+
+        test0, final0 = test, final
+        have = list(rung.spec.bridge_words or [])
+        words, report = close_gap(ladder, index, np.concatenate([test0, final0]), existing=have,
+                                  candidates=cfg.reach_candidates,
+                                  max_bridges=max(cfg.reach_max_bridges - len(have), 0), seed=cfg.seed, log=log)
+        if words:
+            lengths = ", ".join(str(ladder.model.word_cost(w)) for w in words)
+            log(f"  reach: adding {len(words)} bridge words ({lengths} moves), applied before the rung's search")
+            ladder = rebuild(replace(rung.spec, bridge_words=have + [list(w) for w in words]))
+            rung = ladder.rungs[index]
+            fp = rung.info["fingerprint"]["actions"]          # unchanged: the network does not see the bridges
+        if rung.bridger is not None:
+            test, c_test, ok_test = rung.bridger.bridge(test0)
+            final, c_final, ok_final = rung.bridger.bridge(final0)
+            costs = np.concatenate([c_test, c_final])
+            bridge_info = {"words": [list(w) for w in rung.bridger.words[:len(rung.bridger.words) // 2]],
+                           "states_bridged": int((costs > 0).sum()), "states": len(costs),
+                           "mean_cost_of_bridged": float(costs[costs > 0].mean()) if (costs > 0).any() else 0.0,
+                           "mean_cost_all": float(costs.mean()),
+                           "unbridgeable": int((~np.concatenate([ok_test, ok_final])).sum())}
+            log(f"  reach: {bridge_info['states_bridged']} of {len(costs)} test states are bridged first "
+                f"({bridge_info['mean_cost_of_bridged']:.0f} moves each, {bridge_info['mean_cost_all']:.0f} on average over all)")
+            if bridge_info["states_bridged"] and cfg.reach_counter and not any(sp.counter for sp in ladder.specs[:index]):
+                # a label that an earlier rung can steer saves the bridge (core/label.py)
+                from core.label import plan_counter
+
+                plan = plan_counter(ladder, index, log=log)
+                if plan is not None:
+                    log(f"  reach: the bridge is a coset label that rung {plan['rung']} can steer: a counter slot goes into "
+                        f"rung {plan['rung']}, which is trained again; this rung's bridge stays as a safety net")
+                    return ladder, {"status": "needs_counter", "counter": plan, "rung": rung.spec.name}
+        if report.unreachable.any():
+            log(f"  reach: WARNING {int(report.unreachable.sum())} of {len(test0) + len(final0)} test states are outside "
+                "what this rung can reach, bridge words or not; training cannot solve them")
 
     # -- network and walk length ---------------------------------------------------------------------------
     q = rung.quotient
@@ -369,6 +426,7 @@ def autotrain_rung(ladder: Ladder, index: int, cache_dir: str | Path, cfg: AutoT
                   "repairs": [], "tests": [], "minutes": 0.0, "config": asdict(cfg)}
         if value is not None:
             log(f"  continuing from the existing network ({value.update} updates)")
+    record["bridge"] = bridge_info
     if value is None:
         value = RungValue(q, DaviConfig(res_dim=record["res_dim"], num_blocks=record.get("num_blocks", cfg.num_blocks),
                                         batch_size=cfg.batch_size,

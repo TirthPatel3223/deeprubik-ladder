@@ -114,6 +114,12 @@ def main() -> None:
                     help="also test the beam on this many simulator scrambles from scrambles_monitor.json (seeds apart from the "
                          "final test's scrambles.json)")
     ap.add_argument("--lr", type=float, default=None, help="base learning rate (default: the config's); it decays with the iteration count, which --resume keeps")
+    ap.add_argument("--target-mode", choices=("one_step", "lhbl"), default="one_step",
+                    help="lhbl: part of the states come from limited-horizon searches (core/lhbl.py, masked)")
+    ap.add_argument("--search-expansions", type=int, default=20)
+    ap.add_argument("--search-weight", type=float, default=0.3, help="0 is greedy best-first search, 1 is A*")
+    ap.add_argument("--search-share", type=float, default=0.2)
+    ap.add_argument("--snapshot-at", type=int, default=0, help="also save the network, apart from the checkpoint, at this update")
     args = ap.parse_args()
 
     oracle = CurvyOracle(load_facts("curvy_copter_plus"))
@@ -127,6 +133,8 @@ def main() -> None:
     env = ShapeEnv(oracle, pool, seed=args.seed)
     cfg = MaskedDaviConfig(res_dim=args.res_dim, num_blocks=args.blocks, walk_max=args.walk_max,
                            walkers=args.walkers, seed=args.seed, test_every=args.test_every,
+                           target_mode=args.target_mode, search_expansions=args.search_expansions,
+                           search_weight=args.search_weight, search_share=args.search_share,
                            **({"lr": args.lr} if args.lr is not None else {}))
     davi = MaskedDavi(env, cfg)
     if args.resume and Path(args.checkpoint).is_file():
@@ -151,7 +159,10 @@ def main() -> None:
         monitor = scrambles_path(oracle.name).with_name("scrambles_monitor.json")      # not the final test's set
         sim = torch.as_tensor(load_scrambles(oracle, monitor)["states"][:args.sim_test], device=oracle.device).long()
     test = make_test(env, deep, args.walk_max, args.beam_width, args.beam_steps, sim)
-    davi.train(args.max_updates, log=log, checkpoint=args.checkpoint, time_limit=args.minutes * 60, test=test)
+    snaps = {args.snapshot_at: Path(args.checkpoint).with_name(Path(args.checkpoint).stem + f"_u{args.snapshot_at}.pt")} \
+        if args.snapshot_at else None
+    davi.train(args.max_updates, log=log, checkpoint=args.checkpoint, time_limit=args.minutes * 60, test=test,
+               snapshots=snaps)
     log(f"done: {davi.update} updates; checkpoint {args.checkpoint}")
 
 

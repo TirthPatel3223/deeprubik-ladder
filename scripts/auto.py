@@ -45,6 +45,9 @@ def main() -> None:
                     help="design rule 5: largest learned rung solved with macros, in log2 cosets (default: no cap)")
     ap.add_argument("--max-rung-mixing", type=int, default=None,
                     help="design rule 5: most random actions a learned rung's walks may need to mix (default: no cap)")
+    ap.add_argument("--min-rung-mixing", type=int, default=None,
+                    help="design rule 7: a learned rung's macros are the cheapest whose walks still mix in this many "
+                         "random actions (7 or more; default: the cheapest macros, however scrambling)")
     t, a = AutoTrainConfig(), AcceptanceConfig()
     ap.add_argument("--rung-minutes", type=float, default=t.max_minutes, help="training cap per learned rung")
     ap.add_argument("--round-minutes", type=float, default=t.round_minutes, help="training between two tests")
@@ -64,7 +67,7 @@ def main() -> None:
     entry = entry_from_args(args, default="maltese")
     cfg = AutoConfig(ladder=args.ladder, subgroup_basis=args.subgroup_basis, radius=args.radius, propose_radius=args.propose_radius,
                      max_single_move_bits=args.max_single_move_bits, max_macro_rung_bits=args.max_macro_rung_bits,
-                     max_rung_mixing=args.max_rung_mixing,
+                     max_rung_mixing=args.max_rung_mixing, min_rung_mixing=args.min_rung_mixing,
                      repair_rounds=args.repair_rounds, stop_after=args.stop_after,
                      train=replace(t, max_minutes=args.rung_minutes, round_minutes=args.round_minutes,
                                    test_states=args.test_states, **target_arguments(args)),
