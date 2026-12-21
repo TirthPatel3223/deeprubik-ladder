@@ -1,0 +1,9 @@
+{
+  "name": "browser-solver-reference",
+  "private": true,
+  "type": "module",
+  "description": "Q* search for ladder rungs in plain JavaScript (browser), tested with onnxruntime-node",
+  "devDependencies": {
+    "onnxruntime-node": "^1.22.0"
+  }
+}

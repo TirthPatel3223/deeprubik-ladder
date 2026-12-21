@@ -6,6 +6,7 @@ __pycache__/
 .ipynb_checkpoints/
 
 # Local outputs: checkpoints, datasets and logs are regenerated, not versioned
+visualization/
 checkpoints/
 runs/
 data/generated/

@@ -90,12 +90,22 @@ def _axes(perms: Sequence[np.ndarray]) -> list[int]:
             x = parent[x]
         return x
 
+    commute = [[np.array_equal(perms[a][perms[b]], perms[b][perms[a]]) for b in range(k)] for a in range(k)]
     for a in range(k):
         for b in range(a + 1, k):
-            if np.array_equal(perms[a][perms[b]], perms[b][perms[a]]):
+            if commute[a][b]:
                 parent[find(a)] = find(b)
-    roots = sorted({find(a) for a in range(k)})
-    return [roots.index(find(a)) for a in range(k)]
+    # an axis is a set of moves that all commute with each other (a cube's parallel layers). Where commuting is not
+    # transitive (the Megaminx: a face commutes with its opposite face and its five non-adjacent ones, so every face
+    # ends up in one component), the component is no axis: each of its moves is an axis of its own.
+    comp = [find(a) for a in range(k)]
+    for r in set(comp):
+        members = [a for a in range(k) if comp[a] == r]
+        if not all(commute[a][b] for a in members for b in members):
+            for a in members:
+                comp[a] = k + a
+    roots = sorted(set(comp))
+    return [roots.index(c) for c in comp]
 
 
 def primitive_classes(model: PointModel) -> list[tuple[int, list[int]]]:
@@ -893,6 +903,63 @@ def colouring_count(upper_gens: Sequence[np.ndarray], classes: np.ndarray, schre
     return total
 
 
+def stabiliser_colourings(upper_gens: Sequence[np.ndarray], classes: np.ndarray) -> int | None:
+    """``colouring_count`` without a search, for goals without look-alike pieces: the colourings <upper_gens> reaches
+    from ``classes`` (each point of the lower group's non-trivial orbits coloured by its orbit, every other point by
+    itself) are |G : S|, S the colouring's stabiliser. Let P be the pointwise stabiliser of the singly coloured points
+    (a Schreier-Sims chain whose base starts with them gives |G : P| exactly). If every orbit of P lies inside one
+    colour class, P keeps every class, so S = P and the count is |G : P|. Otherwise None (S is a setwise stabiliser:
+    use ``colouring_count``)."""
+    from sympy.combinatorics import Permutation, PermutationGroup
+    from sympy.combinatorics.util import _distribute_gens_by_base
+
+    from core.structure import point_orbits
+
+    n = len(classes)
+    ident = np.arange(n)
+    gens = [np.asarray(g) for g in upper_gens if not np.array_equal(g, ident)]
+    if not gens:
+        return 1
+    moved = sorted({int(p) for g in gens for p in np.flatnonzero(g != ident)})
+    counts = np.bincount(classes, minlength=2 * n + 1)
+    single = [p for p in moved if counts[classes[p]] == 1]
+    if not single:
+        stab_gens = gens
+        index = 1
+    else:
+        group = PermutationGroup([Permutation(g.tolist()) for g in gens])
+        base, strong = group.schreier_sims_incremental(base=single)
+        k = len(single)
+        assert base[:k] == single
+        by_level = _distribute_gens_by_base(base, strong)
+        index = 1
+        for i in range(k):
+            index *= len(_basic_orbit(by_level[i], base[i]))
+        stab_gens = [np.asarray(s.array_form) for s in by_level[k]] if k < len(by_level) else []
+    if stab_gens:
+        for o in point_orbits(np.array(stab_gens)):
+            if len({int(classes[p]) for p in o}) > 1:
+                # P moves points between colour classes (the Megaminx's two-face group keeps edge orientation): S is
+                # P's setwise stabiliser and |G : S| = |G : P| |P : S|, |P : S| the colourings P alone reaches
+                try:
+                    return int(index) * colouring_count(stab_gens, classes, limit=1_000_000)
+                except (RuntimeError, ValueError):
+                    return None
+    return int(index)
+
+
+def _basic_orbit(gens, point: int) -> list[int]:
+    seen, todo = {point}, [point]
+    while todo:
+        p = todo.pop()
+        for g in gens:
+            q = g.array_form[p]
+            if q not in seen:
+                seen.add(q)
+                todo.append(q)
+    return list(seen)
+
+
 class StepChecker:
     """Hidden factor of a step, cached in a JSON file (see ``coset_classes``)."""
 
@@ -920,10 +987,16 @@ class StepChecker:
             t0 = time.time()
             cosets = self.visible(a) // self.visible(b)
             cls = coset_classes(self.lattice.model.n, self.lattice.generators(b), self.look_groups)
-            try:
-                got = colouring_count(self.lattice.generators(a), cls)
-            except RuntimeError:
-                got = 0                                          # too large to check: treated as not exact
+            got = None
+            if not self.look_groups:
+                # undecided here = a setwise stabiliser; the search below took ~9 min per such Megaminx step and gave
+                # up, so it is treated as not exact (never accepts a wrong step, may pass over an exact one)
+                got = stabiliser_colourings(self.lattice.generators(a), cls) or 0
+            if got is None:
+                try:
+                    got = colouring_count(self.lattice.generators(a), cls)
+                except RuntimeError:
+                    got = 0                                      # too large to check: treated as not exact
             self.cache[key] = {"cosets": str(cosets), "colourings": str(got), "seconds": round(time.time() - t0, 1)}
             if self.path is not None:
                 self.path.write_text(json.dumps(self.cache, indent=0))

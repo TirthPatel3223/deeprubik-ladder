@@ -101,12 +101,35 @@ class Quotient:
         for r in self.radix.tolist():
             total *= int(r)
         self.state_count_bound = total       # number of feature vectors, reachable or not
-        self.packable = total < (1 << 63)
-        if self.packable:
+        self.pack_mode = "radix" if total < (1 << 63) else self._sparse_mode()
+        self.packable = self.pack_mode is not None
+        if self.pack_mode == "radix":
             mult = np.ones(self.n_slots, dtype=np.uint64)
             for s in range(1, self.n_slots):
                 mult[s] = mult[s - 1] * np.uint64(self.radix[s - 1])
             self._mult = mult
+
+    def _sparse_mode(self) -> str | None:
+        """Keys for rungs whose mixed-radix count overflows but whose states are sparse: one class (the bulk) fills
+        all but K slots in every state (a coset rung: the few points the next subgroup fixes, among one big class).
+        The key lists the K other slots and their classes, base S*C. Needs every action to keep the bulk class the
+        bulk (so K is the same in every state) and (S*C)^K < 2^63."""
+        counts = np.bincount(self.goal, minlength=self.n_classes)
+        bulk = int(counts.argmax())
+        k = self.n_slots - int(counts[bulk])
+        b = self.n_slots * self.n_classes
+        if k <= 0 or b ** k >= (1 << 63):
+            return None
+        stays = self.lut[:, :, bulk] == bulk
+        if not stays.all():
+            return None
+        valid = np.arange(self.n_classes)[None, None, :] < self.radix[None, :, None]
+        others = np.delete(self.lut, bulk, axis=2)
+        if ((others == bulk) & np.delete(valid, bulk, axis=2)).any():
+            return None
+        self._bulk, self._k, self._b = bulk, k, b
+        self._pow = np.array([b ** i for i in range(k)], dtype=np.uint64)
+        return "sparse"
 
     # -- dynamics ---------------------------------------------------------------
     def step(self, states: np.ndarray, action: int) -> np.ndarray:
@@ -142,10 +165,27 @@ class Quotient:
     # -- integer keys -------------------------------------------------------------
     def pack(self, states: np.ndarray) -> np.ndarray:
         assert self.packable, "feature vectors of this rung do not fit in 63 bits"
+        if self.pack_mode == "sparse":
+            st = np.asarray(states).reshape(-1, self.n_slots)
+            rows, cols = np.nonzero(st != self._bulk)
+            assert len(rows) == st.shape[0] * self._k, "a state off the rung's bulk class count"
+            codes = (cols.astype(np.uint64) * np.uint64(self.n_classes) + st[rows, cols].astype(np.uint64))
+            keys = (codes.reshape(-1, self._k) * self._pow).sum(axis=-1, dtype=np.uint64)
+            return keys.reshape(np.asarray(states).shape[:-1])
         return (states.astype(np.uint64) * self._mult).sum(axis=-1, dtype=np.uint64)
 
     def unpack(self, keys: np.ndarray) -> np.ndarray:
         keys = np.asarray(keys, dtype=np.uint64)
+        if self.pack_mode == "sparse":
+            flat = keys.reshape(-1)
+            out = np.full((len(flat), self.n_slots), self._bulk, dtype=np.uint8)
+            rem = flat.copy()
+            rows = np.arange(len(flat))
+            for _ in range(self._k):
+                d = (rem % np.uint64(self._b)).astype(np.int64)
+                rem //= np.uint64(self._b)
+                out[rows, d // self.n_classes] = (d % self.n_classes).astype(np.uint8)
+            return out.reshape(keys.shape + (self.n_slots,))
         out = np.empty(keys.shape + (self.n_slots,), dtype=np.uint8)
         rem = keys.copy()
         for s in range(self.n_slots):
@@ -194,11 +234,30 @@ class TorchQuotient:
 
     def pack(self, states):
         """63-bit integer key of each state (requires ``q.packable``)."""
+        if self.q.pack_mode == "sparse":
+            import torch
+
+            q = self.q
+            rows, cols = torch.nonzero(states != q._bulk, as_tuple=True)          # row-major: slots in order
+            assert rows.numel() == states.shape[0] * q._k, "a state off the rung's bulk class count"
+            codes = cols * q.n_classes + states[rows, cols].long()
+            pw = torch.as_tensor(q._pow.astype(np.int64), device=states.device)
+            return (codes.view(-1, q._k) * pw).sum(dim=-1)
         return (states.long() * self._mult()).sum(dim=-1)
 
     def unpack(self, keys):
         import torch
 
+        if self.q.pack_mode == "sparse":
+            q = self.q
+            out = torch.full((keys.shape[0], self.n_slots), q._bulk, dtype=torch.uint8, device=keys.device)
+            rem = keys.clone()
+            rows = torch.arange(keys.shape[0], device=keys.device)
+            for _ in range(q._k):
+                d = rem % q._b
+                rem = rem // q._b
+                out[rows, d // q.n_classes] = (d % q.n_classes).to(torch.uint8)
+            return out
         out = torch.empty((keys.shape[0], self.n_slots), dtype=torch.uint8, device=keys.device)
         rem = keys.clone()
         radix = self.q.radix.tolist()

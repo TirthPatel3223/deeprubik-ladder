@@ -1,0 +1,752 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeepRubik Ladder overview</title>
+<meta name="claude:search" content="A research-style overview of a pipeline that solves twisty and permutation puzzles from their move tables alone, using subgroup ladders, deep approximate value iteration per rung, and a token transformer shared across puzzles. It has numbered sections and figures, equations, margin notes, a glossary of terms, an interactive view of the transformer's input tokens on real Maltese Gear Cube states, and a ledger of experiments that worked and failed.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&family=Poppins:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#f8f9fc,#0f1419);--card:light-dark(#ffffff,#111827);--ink:light-dark(#4a5568,#e2e8f0);--title:light-dark(#1a202c,#f1f5f9);
+--soft:light-dark(#55637a,#94a3b8);--line:light-dark(rgba(0,0,0,.08),rgba(148,163,184,.16));--tint:light-dark(#eef1f6,#1e293b);
+--acc:light-dark(#0d9488,#2dd4bf);--acc-t:light-dark(rgba(20,184,166,.14),rgba(20,184,166,.12));
+--tab:light-dark(#0d9488,#0f9f90);--net:light-dark(#7c3aed,#8b5cf6);--net-t:light-dark(rgba(124,58,237,.08),rgba(139,92,246,.14));
+--warm:light-dark(#d9622b,#e2753f);--warm-t:light-dark(#fcece4,#3a2419);--mid:light-dark(#8a94a6,#64748b);
+--c0:light-dark(#257de0,#338ced);--c1:light-dark(#f47230,#e76624);--c2:light-dark(#00b894,#00a888);--c3:light-dark(#f2a600,#d28e05)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:64px}
+body{margin:0;color:var(--ink);font:16px/1.75 Poppins,system-ui,sans-serif;overflow-x:clip;background:radial-gradient(circle at 10% 0%,rgba(37,99,235,.10),transparent 55%) fixed,radial-gradient(circle at 90% 100%,rgba(20,184,166,.10),transparent 60%) fixed,var(--bg)}
+.paper{max-width:1180px;margin:0 auto;padding:0 max(4vw,16px)}
+.paper>*{max-width:680px}
+.paper>.wide{max-width:none;clear:both}
+h1{font:700 clamp(30px,4vw,44px)/1.15 Poppins,system-ui,sans-serif;color:var(--title);margin:56px 0 14px;max-width:900px;letter-spacing:-.02em}
+h2{font:600 26px/1.25 Poppins,system-ui,sans-serif;color:var(--title);margin:72px 0 18px;clear:both;letter-spacing:-.01em}
+h2::after{content:"";display:block;width:86px;height:3px;margin-top:.7rem;border-radius:999px;background:linear-gradient(90deg,var(--acc),rgba(45,212,191,.3),transparent)}
+h3{font:600 19px/1.35 Poppins,system-ui,sans-serif;color:var(--title);margin:34px 0 10px}
+h2 .n,h3 .n{color:var(--soft);margin-right:.5em;font-weight:400}
+p{margin:0 0 1em}
+a{color:var(--acc)}
+.byline{font:15px/1.5 Poppins,system-ui,sans-serif;color:var(--soft);margin-bottom:26px}
+.toc{border-top:1px solid var(--line);padding-top:12px!important;font:15px/1.8 Poppins,system-ui,sans-serif;columns:2;column-gap:28px;padding:0;list-style:none;margin:0 0 10px}
+.toc a{color:var(--ink);text-decoration:none}.toc a:hover{color:var(--acc)}
+.toc span{color:var(--soft);display:inline-block;width:2.1em}
+ul.contrib{padding-left:1.2em}ul.contrib li{margin-bottom:.4em}
+code{font:13.5px/1.4 "Geist Mono",ui-monospace,Consolas,monospace;background:var(--tint);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+a.t{color:inherit;text-decoration:underline dotted var(--acc);text-decoration-thickness:1.5px;text-underline-offset:3px;cursor:help}
+.sn{float:right;clear:right;width:260px;margin:4px 0 16px 0;font:14px/1.5 Poppins,system-ui,sans-serif;color:var(--soft);border-left:2px solid var(--acc);padding-left:12px}
+.sn b{color:var(--title);font-weight:600}
+.eq{margin:14px 0 18px;overflow-x:auto;overflow-y:hidden;padding:4px 0}
+.eq .lbl{float:right;color:var(--soft);font:14px Poppins,system-ui,sans-serif;margin-top:6px}
+.box{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 18px;margin:18px 0;font-size:17px}
+.box b.h{font:600 14px Poppins,system-ui,sans-serif;display:block;margin-bottom:4px}
+figure{margin:28px 0 30px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px 22px;box-shadow:0 10px 30px light-dark(rgba(0,0,0,.05),rgba(0,0,0,.25))}
+figcaption{font:14px/1.5 Poppins,system-ui,sans-serif;color:var(--soft);margin-top:10px;max-width:760px}
+figcaption b{color:var(--title)}
+.bitkey{max-width:760px;margin-top:14px;padding-top:12px;border-top:1px solid var(--line);font-size:14px;line-height:1.6}
+.bitkey p{margin:0 0 10px}.bitkey b{color:var(--title)}
+.bitscale{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px}
+.bitscale div{background:var(--tint);border-radius:10px;padding:8px 10px}
+.bitscale b{display:block;font-size:15px;color:var(--acc)}.bitscale span{font-size:12.5px;color:var(--soft)}
+svg.dia{width:100%;height:auto;display:block;color:var(--ink)}
+.dia text{font-family:Poppins,system-ui,sans-serif;fill:currentColor}
+.dia .t-s{font-size:12px;fill:var(--soft)}
+.dia .box{fill:var(--card);stroke:currentColor;stroke-width:1}
+.dia .box-a{fill:var(--net-t);stroke:var(--net);stroke-width:1.3}
+.dia .box-w{fill:var(--warm-t);stroke:var(--warm);stroke-width:1.3}
+.dia .ar{stroke:currentColor;stroke-width:1.2;fill:none}
+.dia .ar-a{stroke:var(--net);stroke-width:1.5;fill:none}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font:14.5px/1.45 Poppins,system-ui,sans-serif}
+caption{caption-side:top;text-align:left;font:14px/1.5 Poppins,system-ui,sans-serif;color:var(--soft);padding-bottom:8px}
+caption b{color:var(--title)}
+th,td{text-align:left;vertical-align:top;padding:9px 12px;border-bottom:1px solid var(--line)}
+thead th{border-bottom:1.5px solid var(--soft);font-weight:600;color:var(--title)}
+tbody tr:last-child td{border-bottom:1.5px solid var(--soft)}
+td.us{background:var(--acc-t)}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+.bars,.heat,.ledger,.seg,.legend,.readout{font-family:Poppins,system-ui,sans-serif}
+.seg{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 14px}
+button{font:500 14px Poppins,system-ui,sans-serif;min-height:44px;padding:0 16px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+button:hover{border-color:var(--acc)}
+button[aria-pressed=true]{background:#0f766e;color:#fff;border-color:#0f766e}
+button:focus-visible,a:focus-visible,tr[tabindex]:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.bars{display:grid;gap:8px}
+.bar{display:grid;grid-template-columns:minmax(110px,190px) minmax(0,1fr);gap:12px;align-items:center;font-size:14.5px}
+.bar small{display:block;font-size:12.5px;color:var(--soft)}
+.track{position:relative;height:24px}
+.fill{height:100%;border-radius:0 3px 3px 0;background:var(--mid);min-width:3px}
+.fill.n{background:var(--net)}.fill.t{background:var(--tab)}.fill.w{background:var(--warm)}
+.val{position:absolute;top:50%;transform:translateY(-50%);font-size:13.5px;white-space:nowrap;padding-left:7px}
+.legend{display:flex;flex-wrap:wrap;gap:14px;font-size:13.5px;color:var(--soft);margin:8px 0}
+.legend i{display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.callouts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:22px;margin-top:22px}
+.callouts b{display:block;font:600 30px/1.1 Poppins,system-ui,sans-serif;color:var(--acc);margin-bottom:6px}
+.callouts p{font-size:15.5px}
+.heat{display:grid;grid-template-columns:minmax(110px,150px) repeat(5,minmax(0,1fr));gap:2px;font-size:13.5px}
+.heat div{padding:8px 5px;text-align:center}.heat .h{color:var(--soft);font-size:12.5px}.heat .r{text-align:left}
+.ledger .item{display:grid;grid-template-columns:90px minmax(0,1fr) minmax(0,.9fr);gap:16px;padding:13px 0;border-bottom:1px solid var(--line);font-size:14.5px}
+.ledger{border-top:1.5px solid var(--soft);border-bottom:1.5px solid var(--soft)}
+.chip{display:inline-block;font-size:12.5px;font-weight:600;padding:2px 9px;border-radius:99px;height:fit-content}
+.chip.ok{background:var(--acc-t);color:var(--acc)}.chip.no{background:var(--warm-t);color:var(--warm)}.chip.mix{background:var(--tint);color:var(--soft)}
+.item h4{margin:0 0 3px;font-size:15px}.item .area{font-size:12.5px;color:var(--soft)}.item p{margin:0}.item .lesson{color:var(--soft)}
+.lab{font-family:Poppins,system-ui,sans-serif;font-size:14.5px}
+.readout{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;border-top:1px solid var(--line);padding-top:10px;margin-bottom:14px}
+.readout b{display:block;font:600 22px/1.1 Poppins,system-ui,sans-serif;color:var(--title)}.readout span{font-size:12.5px;color:var(--soft)}
+.labgrid{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:20px}
+svg.cube{width:100%;display:block;touch-action:none;cursor:grab;background:var(--tint);border-radius:6px}
+.feat{display:grid;grid-template-columns:minmax(0,1.4fr) 56px minmax(0,1fr);gap:3px 10px;align-items:center;font-size:13.5px}
+.feat .hd{grid-column:1/-1;font-weight:600;margin-top:8px;color:var(--soft);font-size:12.5px}
+.feat .v{text-align:right;font-variant-numeric:tabular-nums}
+.feat .b{position:relative;height:10px;background:var(--tint);border-radius:2px}
+.feat .b i{position:absolute;top:0;height:100%;background:var(--tab);border-radius:2px}
+.feat .b i.neg{background:var(--warm)}
+canvas{display:block;width:100%}
+.glab{display:grid;font-size:11.5px;color:var(--soft);margin-bottom:4px}
+.glab span{writing-mode:vertical-rl;transform:rotate(180deg);white-space:nowrap;height:118px;text-align:left;justify-self:center}
+tr.click{cursor:pointer}tr.click:hover td{background:var(--tint)}tr.sel td{background:var(--acc-t)}
+.muted{color:var(--soft)}
+#pop{position:absolute;z-index:20;max-width:340px;background:var(--card);color:var(--ink);border:1px solid var(--line);box-shadow:0 6px 24px rgba(0,0,0,.14);border-radius:8px;padding:10px 13px;font:14px/1.5 Poppins,system-ui,sans-serif;display:none}
+#pop b{display:block;margin-bottom:2px}
+dl.gloss{display:grid;grid-template-columns:minmax(0,190px) minmax(0,1fr);gap:8px 22px;font-size:16px;max-width:none}
+dl.gloss dt{font-weight:600;color:var(--title)}dl.gloss dd{margin:0;color:var(--ink)}
+dl.gloss dt:target,dl.gloss dt:target+dd{background:var(--acc-t)}
+ol.refs{font-size:15px;padding-left:1.4em}ol.refs li{margin-bottom:6px}
+footer{font:14px Poppins,system-ui,sans-serif;color:var(--soft);padding:40px 0 70px}
+@media(max-width:1180px){.sn{float:none;width:auto;margin:0 0 16px}}
+@media(max-width:820px){.labgrid,.callouts{grid-template-columns:minmax(0,1fr)}.readout{grid-template-columns:repeat(3,minmax(0,1fr))}.toc{columns:1}.ledger .item{grid-template-columns:minmax(0,1fr);gap:4px}dl.gloss{grid-template-columns:minmax(0,1fr);gap:2px}dl.gloss dd{margin-bottom:10px}}
+@media(max-width:600px){body{font-size:17px}table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--soft)}.stack td:empty{display:none}.heat{grid-template-columns:86px repeat(5,minmax(0,1fr));font-size:12px}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<main class="paper">
+
+<h1>Solving permutation puzzles from their move tables, and one network for many puzzles</h1>
+<div class="byline">DeepRubik Ladder · December 2026 · all experiments on one laptop GPU (RTX 5070 Ti, 12 GB)</div>
+
+
+
+<ol class="toc">
+<li><a href="#s1"><span>1</span>Introduction</a></li>
+<li><a href="#s2"><span>2</span>Background and terms</a></li>
+<li><a href="#s3"><span>3</span>How this differs from DeepCubeA</a></li>
+<li><a href="#s4"><span>4</span>From a puzzle file to a verified solver</a></li>
+<li><a href="#s5"><span>5</span>One value network per puzzle</a></li>
+<li><a href="#s6"><span>6</span>A token network shared across puzzles</a></li>
+<li><a href="#s7"><span>7</span>Experiments that worked and failed</a></li>
+<li><a href="#s8"><span>8</span>Results by puzzle</a></li>
+<li><a href="#s9"><span>9</span>Limitations and open questions</a></li>
+<li><a href="#refs"><span></span>Sources</a></li>
+<li><a href="#glossary"><span>A</span>Glossary of terms</a></li>
+</ol>
+<p class="muted" style="font:14px Poppins,system-ui,sans-serif">Underlined terms have a plain-language definition: hover or focus to read it, or follow the link to the glossary.</p>
+
+<h2 id="s1"><span class="n">1</span>Introduction</h2>
+<p>A twisty puzzle is a set of states connected by moves. Solving one means finding a path from a scrambled state back to the goal. DeepCubeA [1] learned a function that estimates how far each state is from solved, called the <a class="t" href="#g-value">cost-to-go</a>. It trained that function by DAVI and searched with it. The puzzle, its encoding and the network were chosen by hand for each domain.</p>
+<p>This project starts from the other end. Its input is a puzzle someone else has described: a table of what each move does, a 3D model, or a simulator's export. Its output must be a solver whose every solution has been checked. No person tunes it in between. The first test was the Maltese Gear Cube, with about 4.5 × 10<sup>58</sup> visible states. A single DAVI network over the whole cube, our first attempt, flattened out at a predicted distance of about 18 and solved nothing deeper than 24 <a class="t" href="#g-qt">quarter turns</a>. The ladder of subgroups described below is what made it solvable.</p>
+<p>This page walks through that pipeline, the single network per puzzle that came after it, and a token network shared across puzzles, along with the experiments that worked and those that failed. The solver does not aim for optimal solutions. It aims to solve any puzzle it is given, with every solution checked.</p>
+
+<figure class="wide">
+<div style="max-width:760px">
+<svg class="dia" viewBox="0 0 620 426" role="img" aria-label="The Maltese Gear Cube ladder: each rung resolves part of the 194.8 bits of state until the cube is solved. Three rungs are exact tables, two are value networks.">
+<defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" style="stroke:var(--tab)" stroke-width="2" opacity=".75"/></pattern>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="currentColor"/></marker>
+<marker id="aha" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" style="fill:var(--net)"/></marker></defs>
+<g font-size="17">
+<text x="198" y="26" text-anchor="end" font-weight="600">Scrambled</text>
+<text x="198" y="45" text-anchor="end" font-size="14" style="fill:var(--soft)">4.5 × 10⁵⁸ states</text>
+<rect x="210" y="10" width="400" height="40" rx="3" fill="currentColor"/>
+<text x="224" y="36" font-size="15" style="fill:var(--bg)">194.8 bits of visible state</text>
+<text x="198" y="92" text-anchor="end" font-weight="600">corners</text>
+<text x="198" y="111" text-anchor="end" font-size="14" style="fill:var(--soft)">table · 10.5 qt</text>
+<rect x="210" y="76" width="355.2" height="40" rx="3" fill="currentColor" opacity=".85"/>
+<rect x="565.2" y="76" width="44.8" height="40" fill="url(#hatch)" style="stroke:var(--tab)"/>
+<text x="587.6" y="102" text-anchor="middle" font-size="14">21.8</text>
+<text x="198" y="158" text-anchor="end" font-weight="600">gear parity</text>
+<text x="198" y="177" text-anchor="end" font-size="14" style="fill:var(--soft)">table · 27.2 qt</text>
+<rect x="210" y="142" width="308.0" height="40" rx="3" fill="currentColor" opacity=".72"/>
+<rect x="518.0" y="142" width="47.2" height="40" fill="url(#hatch)" style="stroke:var(--tab)"/>
+<text x="541.6" y="168" text-anchor="middle" font-size="14">23.0</text>
+<text x="198" y="224" text-anchor="end" font-weight="600">gear rotation</text>
+<text x="198" y="243" text-anchor="end" font-size="14" style="fill:var(--soft)">table · 48.8 qt</text>
+<rect x="210" y="208" width="260.8" height="40" rx="3" fill="currentColor" opacity=".6"/>
+<rect x="470.8" y="208" width="47.2" height="40" fill="url(#hatch)" style="stroke:var(--tab)"/>
+<text x="494.4" y="234" text-anchor="middle" font-size="14">23.0</text>
+<text x="198" y="290" text-anchor="end" font-weight="600" style="fill:var(--net)">gear colour</text>
+<text x="198" y="309" text-anchor="end" font-size="14" style="fill:var(--soft)">network · 88.4 qt</text>
+<rect x="210" y="274" width="155.0" height="40" rx="3" fill="currentColor" opacity=".48"/>
+<rect x="365.0" y="274" width="105.8" height="40" style="fill:var(--net)"/>
+<text x="417.9" y="300" text-anchor="middle" font-size="14" style="fill:#fff">51.5 bits</text>
+<text x="198" y="356" text-anchor="end" font-weight="600" style="fill:var(--net)">ring</text>
+<text x="198" y="375" text-anchor="end" font-size="14" style="fill:var(--soft)">network · 247.4 qt</text>
+<rect x="210" y="340" width="155.0" height="40" style="fill:var(--net)"/>
+<text x="287.5" y="366" text-anchor="middle" font-size="14" style="fill:#fff">75.5 bits</text>
+<text x="377" y="366" font-weight="600">solved</text>
+</g>
+<text x="210" y="402" font-size="13" style="fill:var(--soft)">Grey: still unsolved. Teal hatching: exact table.</text>
+<text x="210" y="420" font-size="13" style="fill:var(--soft)">Violet: value network.</text>
+</svg>
+</div>
+<div class="bitkey">
+<p><b>How to read “bits”.</b> Bits measure how many possibilities there are: <i>N</i> possibilities is log<sub>2</sub> <i>N</i> bits. Each extra bit doubles the count, so the bar lengths are on a log scale. Bits add up where counts multiply, which is why the five rungs' slices sum to the 194.8-bit total.</p>
+<div class="bitscale">
+<div><b>1 bit</b><span>2 possibilities</span></div>
+<div><b>10 bits</b><span>about 1,000</span></div>
+<div><b>21.8 bits</b><span>3,674,160 corner arrangements</span></div>
+<div><b>75.5 bits</b><span>5.4 × 10<sup>22</sup> ring arrangements</span></div>
+<div><b>194.8 bits</b><span>4.5 × 10<sup>58</sup> Maltese states</span></div>
+</div>
+</div>
+<figcaption><b>Figure 1.</b> The Maltese Gear Cube solved as a ladder of five rungs. Each row is the state space still unsolved after a rung, measured in <a class="t" href="#g-bits">bits</a> (log<sub>2</sub> of the number of possibilities). Each rung removes its slice using moves that keep earlier rungs solved. The first three slices are small enough (about 10<sup>7</sup> situations each) for exact tables. The last two, 3.2 × 10<sup>15</sup> and 5.4 × 10<sup>22</sup>, need value networks. Costs are mean quarter turns per solve over 100 deep scrambles. They total 406.1 after adjacent turns are merged.</figcaption>
+</figure>
+
+<h2 id="s2"><span class="n">2</span>Background and terms</h2>
+<p>This section defines the few ideas the rest of the paper depends on. A complete glossary is in <a href="#glossary">Appendix A</a>.</p>
+
+<h3><span class="n">2.1</span>A puzzle as a group</h3>
+<aside class="sn"><b>Why a table and not geometry?</b> Once moves are gather tables, every puzzle runs on the same GPU code, whether it came from hand-written arrays, a 3D model or a simulator export.</aside>
+<p>A <a class="t" href="#g-state">state</a> is one arrangement of the puzzle, stored as a row of small integers: the colour at each sticker position, plus a counter for anything that turns in place, such as a gear. A <a class="t" href="#g-move">move</a> is a fixed rearrangement of that row, written as a gather table:</p>
+<div class="eq"><span class="lbl">(1)</span><span data-tex="s'_i \;=\; \big(s_{\,\mathrm{idx}[m,i]} + \mathrm{add}[m,i]\big) \bmod q_i">s′ᵢ = (s[idx[m,i]] + add[m,i]) mod qᵢ</span></div>
+<p>Here <i>m</i> is the move, idx says where each position's content comes from, and add shifts counters, modulo <i>q</i><sub>i</sub>. All states reachable from the goal form a <a class="t" href="#g-group">group</a> <i>G</i>. Lengths are counted in the puzzle's own unit: <a class="t" href="#g-qt">quarter turns</a> (qt) on the Maltese, simulator steps on the Tangram, single moves elsewhere.</p>
+
+<h3><span class="n">2.2</span>Subgroups, cosets and the ladder</h3>
+<aside class="sn"><b>Reading “bits”.</b> A part of the puzzle with <i>N</i> possible arrangements has log<sub>2</sub> <i>N</i> bits. Each bit halves the possibilities. Bits add where counts multiply, so the rungs' bits sum to the whole: 21.8 + 23.0 + 23.0 + 51.5 + 75.5 = 194.8 bits, and 2<sup>194.8</sup> ≈ 4.5 × 10<sup>58</sup> states.</aside>
+<p>A <a class="t" href="#g-subgroup">subgroup</a> is a smaller group inside <i>G</i>. One example is every state that has its corners solved and can be reached while keeping them solved. A <a class="t" href="#g-ladder">ladder</a> is a chain of nested subgroups that ends at the solved state:</p>
+<div class="eq"><span class="lbl">(2)</span><span data-tex="G = G_0 \supset G_1 \supset \cdots \supset G_k = \{e\}, \qquad |G| = \prod_{i=0}^{k-1} \,[G_i : G_{i+1}]">G = G₀ ⊃ G₁ ⊃ … ⊃ G_k = {e}</span></div>
+<p>Rung <i>i</i> takes the puzzle from <i>G<sub>i</sub></i> into <i>G</i><sub>i+1</sub>. It does not need to know the whole state, only which <a class="t" href="#g-coset">coset</a> of <i>G</i><sub>i+1</sub> the state lies in. In plain words, a coset is the set of states that look the same to this rung. On the corners rung, two scrambles are in the same coset when their corners are arranged alike, whatever the gears and the ring are doing. The corners rung therefore only has to tell apart 3,674,160 corner arrangements, not 10<sup>58</sup> states. Its moves must stay inside <i>G<sub>i</sub></i>: they may not disturb what earlier rungs have already solved. Moves of that kind are usually several turns long, and we call them <a class="t" href="#g-macro">macros</a>.</p>
+<div class="box"><b class="h">Worked example: the Maltese corners rung</b>The rung looks only at the 7 movable corners (the eighth is fixed as a reference). There are 3,674,160 possible corner arrangements, which is 21.8 bits. That is small enough to list every arrangement and compute its exact distance to solved: a <a class="t" href="#g-table">table</a>. The distances run from 0 to 14 quarter turns and match the known figures for the 2×2×2 cube. The next rung, gear parity, may only use macros that leave every corner where it is. The shortest such macros are U⁴, L⁴ and F⁴.</div>
+
+<h3><span class="n">2.3</span>Deep approximate value iteration</h3>
+<p>When a rung's cosets are too many to list, its cost-to-go <i>V</i> is learned instead. Training states come from <a class="t" href="#g-walk">random walks</a> that start at the goal and apply the rung's macros. Each state gets a target from a one-step look-ahead, the <a class="t" href="#g-bellman">Bellman backup</a>, computed with a frozen copy of the network, the <a class="t" href="#g-target">target network</a> <i>V</i><sup>−</sup>:</p>
+<div class="eq"><span class="lbl">(3)</span><span data-tex="y(s) = \min\!\Big(\min_{a \in A_i}\; c(a) + V^{-}(s\cdot a),\;\; \text{cost of the walk that produced } s\Big), \qquad y(\text{goal}) = 0">y(s) = min( min over a of c(a) + V⁻(s·a), walk cost ), y(goal) = 0</span></div>
+<div class="eq"><span class="lbl">(4)</span><span data-tex="\mathcal{L}(\theta) = \big(V_\theta(s) - y(s)\big)^2 \qquad V^{-} \leftarrow V_\theta \ \text{ when the loss falls below a threshold}">L(θ) = (V(s) − y(s))²</span></div>
+<p>Here <i>A<sub>i</sub></i> is the rung's macro set and <i>c</i>(<i>a</i>) a macro's length in moves, so <i>V</i> is measured in moves. This is the DeepCubeA / DeepXube loop [1, 2]. The differences are in what a state is (the rung's slice, not the whole puzzle), what an action is (a macro), and the extra upper bound from the walk's own cost. At solve time a <a class="t" href="#g-beam">beam search</a> uses <i>V</i> to keep the most promising states at each step.</p>
+
+<h2 id="s3"><span class="n">3</span>How this differs from DeepCubeA</h2>
+<p>DeepCubeA aimed at shortest or near-shortest solutions for a puzzle it was built for. This pipeline keeps DAVI as it is. What changes is the problem: the puzzle is not known in advance, and the target is a verified solution for any puzzle given as data. Length comes second. The solver is not optimal. On the Maltese, for example, it is 2.6 times longer than a hand-built table solver (Section 9).</p>
+<div class="wide scroll">
+<table class="stack">
+<caption><b>Table 1.</b> DeepCubeA and this pipeline, side by side.</caption>
+<thead><tr><th style="width:16%"></th><th>DeepCubeA [1]</th><th>This work</th></tr></thead>
+<tbody>
+<tr><td><b>Aim</b></td><td>Shortest or near-shortest path on a chosen puzzle</td><td class="us">A verified solution for any puzzle supplied as data. Coverage first, then length</td></tr>
+<tr><td><b>Puzzle input</b></td><td>A hand-written environment; stickers one-hot encoded at a fixed size</td><td class="us">Move tables, a 3D model or a simulator export. Pieces, orbits and orientations are discovered from the permutations</td></tr>
+<tr><td><b>What <i>V</i> estimates</b></td><td>Cost-to-go of the whole state, in single moves</td><td class="us">Cost-to-go of one rung's slice (its coset), priced in macro lengths. Small rungs use exact tables instead</td></tr>
+<tr><td><b>Actions</b></td><td>The puzzle's own moves</td><td class="us">Macros found by meet in the middle and Schreier generators. They keep earlier rungs solved; a rung has 6 to 696 of them</td></tr>
+<tr><td><b>Training states</b></td><td>Random walks from the goal</td><td class="us">Random walks with the rung's macros, of length 3.5 × the measured mixing length. Targets are also capped by the walk's own cost</td></tr>
+<tr><td><b>Search</b></td><td>Batch-weighted A*</td><td class="us">Batched beam search on the GPU, one rung or phase at a time. Part of each beam is reserved for the most advanced phase</td></tr>
+<tr><td><b>Networks</b></td><td>One per puzzle</td><td class="us">One per rung, then one per puzzle, then one shared token network distilled from many puzzles</td></tr>
+<tr><td><b>Checks</b></td><td>Success rate and length on test sets</td><td class="us">Every solution replayed on the simulator. Acceptance: 100 of 100 deep scrambles solved. An exact coverage certificate for the ladder</td></tr>
+</tbody></table>
+</div>
+<p class="muted" style="font:14px Poppins,system-ui,sans-serif;margin-top:10px">The training loop, target-network rule and residual network in <code>core/davi.py</code> and <code>core/nnet.py</code> follow DeepXube [2] (MIT licence), and the code credits it.</p>
+
+<h2 id="s4"><span class="n">4</span>From a puzzle file to a verified solver</h2>
+<p>One command, <code>python scripts/auto.py --tables puzzle.npz</code> (or <code>--geometry model.json</code>), runs every stage in Figure 2. Every stage resumes after an interruption, and every cached file carries a fingerprint of its inputs. No setting is chosen by hand.</p>
+<figure class="wide scroll">
+<svg class="dia" viewBox="0 0 1120 500" style="min-width:860px" role="img" aria-label="Pipeline from puzzle inputs, through compile and verify, structure discovery, ladder design, macro harvest and certificate, to per-rung tables or networks, beam search, replay and acceptance, and then distillation into one token network tested zero-shot.">
+<g font-size="13">
+<text x="10" y="18" class="t-s">Puzzle in</text>
+<rect class="box" x="10" y="28" width="170" height="38" rx="5"/><text x="22" y="52">Move tables (.npz)</text>
+<rect class="box" x="10" y="76" width="170" height="38" rx="5"/><text x="22" y="100">3D model</text>
+<rect class="box" x="10" y="124" width="170" height="38" rx="5"/><text x="22" y="148">Simulator shape graph</text>
+<rect class="box" x="10" y="172" width="170" height="38" rx="5"/><text x="22" y="196">cubing.js corpus (92)</text>
+<path class="ar" d="M180 47 H205 V105 H222" marker-end="url(#ah)"/><path class="ar" d="M180 95 H205"/><path class="ar" d="M180 143 H205 V105"/><path class="ar" d="M180 191 H205 V143"/>
+<rect class="box" x="224" y="72" width="160" height="66" rx="5"/><text x="236" y="96" font-weight="600">Compile and verify</text><text x="236" y="114" class="t-s">no move cuts a piece;</text><text x="236" y="130" class="t-s">walks replay exactly</text>
+<path class="ar" d="M384 105 H410" marker-end="url(#ah)"/>
+<rect class="box" x="412" y="72" width="160" height="66" rx="5"/><text x="424" y="96" font-weight="600">Discover structure</text><text x="424" y="114" class="t-s">orbits, pieces, frames;</text><text x="424" y="130" class="t-s">move-closed features</text>
+<path class="ar" d="M572 105 H598" marker-end="url(#ah)"/>
+<rect class="box" x="600" y="72" width="160" height="66" rx="5"/><text x="612" y="96" font-weight="600">Design the ladder</text><text x="612" y="114" class="t-s">rules 0 to 7, measured;</text><text x="612" y="130" class="t-s">completeness check</text>
+<path class="ar" d="M760 105 H786" marker-end="url(#ah)"/>
+<rect class="box" x="788" y="72" width="150" height="66" rx="5"/><text x="800" y="96" font-weight="600">Harvest macros</text><text x="800" y="114" class="t-s">meet in the middle,</text><text x="800" y="130" class="t-s">Schreier generators</text>
+<path class="ar" d="M938 105 H962" marker-end="url(#ah)"/>
+<rect class="box" x="964" y="72" width="146" height="66" rx="5"/><text x="976" y="96" font-weight="600">Certify coverage</text><text x="976" y="114" class="t-s">exact counts; a gap</text><text x="976" y="130" class="t-s">comes with a witness</text>
+<rect class="box-w" x="224" y="160" width="420" height="40" rx="5"/><text x="236" y="185">Bandaged: shape graph → loops → ordinary home puzzle</text>
+<path class="ar" d="M205 180 H222" marker-end="url(#ah)"/>
+<path class="ar" d="M1037 138 V236 H300 V258" marker-end="url(#ah)"/>
+<text x="660" y="230" class="t-s">ladder.json: rungs, features, actions</text>
+<text x="10" y="252" class="t-s">Per rung</text>
+<rect class="box" x="224" y="260" width="190" height="66" rx="5"/><text x="236" y="284" font-weight="600">Exact table</text><text x="236" y="302" class="t-s">GPU Dijkstra, up to 6 × 10⁷</text><text x="236" y="318" class="t-s">cosets, macro-priced</text>
+<rect class="box-a" x="430" y="260" width="210" height="66" rx="5"/><text x="442" y="284" font-weight="600">DAVI value network</text><text x="442" y="302" class="t-s">autopilot: walk length, stop at</text><text x="442" y="318" class="t-s">plateau, repairs if stuck</text>
+<path class="ar" d="M640 293 H666" marker-end="url(#ah)"/>
+<rect class="box" x="668" y="260" width="150" height="66" rx="5"/><text x="680" y="284" font-weight="600">Beam search</text><text x="680" y="302" class="t-s">rung by rung, GPU,</text><text x="680" y="318" class="t-s">widths 4,096 → 131,072</text>
+<path class="ar" d="M818 293 H844" marker-end="url(#ah)"/>
+<rect class="box" x="846" y="260" width="264" height="66" rx="5"/><text x="858" y="284" font-weight="600">Replay and accept</text><text x="858" y="302" class="t-s">100 states, 2,000–5,000 random moves;</text><text x="858" y="318" class="t-s">every solution replayed on the simulator</text>
+<path class="ar-a" d="M978 326 V372 H340 V392" marker-end="url(#aha)"/>
+<text x="610" y="366" class="t-s">accepted solvers become teachers (each must solve 50 deep scrambles first)</text>
+<text x="10" y="388" class="t-s">Many puzzles</text>
+<rect class="box-a" x="224" y="396" width="236" height="66" rx="5"/><text x="236" y="420" font-weight="600">Distil many teachers</text><text x="236" y="438" class="t-s">one puzzle per micro-batch,</text><text x="236" y="454" class="t-s">shares weighted by regret</text>
+<path class="ar-a" d="M460 429 H486" marker-end="url(#aha)"/>
+<rect class="box-a" x="488" y="396" width="290" height="66" rx="5"/><text x="500" y="420" font-weight="600">Token network, one set of weights</text><text x="500" y="438" class="t-s">piece + generator tokens, no puzzle id;</text><text x="500" y="454" class="t-s">ladder supplies only macros and phases</text>
+<path class="ar-a" d="M778 429 H804" marker-end="url(#aha)"/>
+<rect class="box-a" x="806" y="396" width="304" height="66" rx="5"/><text x="818" y="420" font-weight="600">Unseen puzzle, inference only</text><text x="818" y="438" class="t-s">zero-shot is the primary goal;</text><text x="818" y="454" class="t-s">fine-tuning is secondary</text>
+</g>
+</svg>
+<figcaption><b>Figure 2.</b> The pipeline. Top row: from a puzzle description to a proven ladder. Middle row: each rung is tabulated or learned, then searched, replayed and accepted. Bottom row (violet): accepted solvers teach one shared network (Section 6).</figcaption>
+</figure>
+
+<h3><span class="n">4.1</span>Compiling the puzzle</h3>
+<aside class="sn"><b>A sticker's centre is not enough.</b> On the Tangram Extreme, 12 pairs of positions share a centre and differ only in their normal. With centres alone, a move would not even be a permutation.</aside>
+<p>A 3D model describes each sticker as a frame in space: its centre and its outward normal. Each move is a rotation of a half-space. The compiler applies every move to every frame until no new frame appears. That set is the puzzle's positions: 120 on the Tangram Cube Extreme, 54 of which are only occupied after a shape-changing turn. Each move becomes a permutation of the positions, which gives Eq. 1. The compiler refuses a model if a move cuts through a piece, if positions sit too close together, or if its tables fail to replay walks made on the model's own engine. The compiled group order matches the published 4.75 × 10<sup>28</sup>.</p>
+
+<h3><span class="n">4.2</span>Discovering structure</h3>
+<p>Moves are rewritten as permutations of labelled points, so identical-looking pieces can still be told apart internally (216 points on the Maltese). A <a class="t" href="#g-piece">piece</a> is found as the set of points fixed by everything that fixes one of them. On the Maltese this yields 7 corners with 3 stickers each, 18 ring pieces with 4, and 24 gears with a colour and a rotation, without being told. A rung looks at a <a class="t" href="#g-feature">feature</a> of the state, such as which corner sits in each corner slot. Every feature used is closed under the moves: the feature after a move depends only on the feature before it. This is what lets a rung run on its slice alone.</p>
+
+<h3><span class="n">4.3</span>Designing the ladder</h3>
+<p>The designer measures rather than guesses. Its rules, in order:</p>
+<ul class="contrib">
+<li>Small kinds of piece go first, joined into one table rung.</li>
+<li>Generators with a short period go first.</li>
+<li>Pieces with the cheapest pure macros go last.</li>
+<li>Rungs are chosen by bits resolved per macro length.</li>
+<li>A learned rung has at most 2<sup>64</sup> cosets.</li>
+<li>Rungs may be subgroup chains: rule 6 rediscovers Thistlethwaite's four 3x3x3 steps from the tables alone.</li>
+<li>Macros must be local enough to <a class="t" href="#g-mixing">mix</a> slowly (rule 7).</li>
+</ul>
+<p>An exact test then checks that solving every rung's features forces the whole puzzle to be solved.</p>
+
+<h3><span class="n">4.4</span>Harvesting macros</h3>
+<p>Each rung needs moves that keep earlier rungs solved. Two exact sources supply them. The first is <a class="t" href="#g-mitm">meet in the middle</a>: enumerate all words up to radius 7 (115,462 elements in a second), and two words with the same effect on the solved part differ by a valid macro. The second is <a class="t" href="#g-schreier">Schreier generators</a> built from the previous rung's table. A membership test confirms that the kept macros generate everything the rung needs. Generating the group is still a weak guarantee in practice. On the gear colour rung, the 132 short macros move gears only as rigid pairs and reach under 1/3000 of the colourings. Walks then stayed in that sliver, and the network failed on real states. Keeping all 240 pair-splitting macros fixed it.</p>
+
+<h3><span class="n">4.5</span>Tables and learned rungs</h3>
+<p>A rung with up to about 6 × 10<sup>7</sup> cosets gets an exact table, computed by Dijkstra on the GPU with macro costs. Larger rungs get a residual MLP trained by Eq. 3. An autopilot measures the rung's <a class="t" href="#g-mixing">mixing length</a> and sets walks to 3.5 times it. On the four rungs first trained by hand this gave 28, 38, 38 and 21, against 30, 30, 40 and 20 chosen by hand. Training runs until every test state is solved, then until solutions stop getting shorter. If progress stalls, the autopilot applies repairs in order: longer walks, more actions, then a wider network.</p>
+
+<h3><span class="n">4.6</span>Verification</h3>
+<p>Every solution is replayed on the reference simulator. The <a class="t" href="#g-accept">acceptance test</a> draws 100 states, each scrambled by 2,000 to 5,000 random moves, and requires every one to be solved within a time limit scaled to the puzzle's size. The <a class="t" href="#g-cert">coverage certificate</a> proves exactly that rung <i>i</i>'s actions reach every state it can be handed. If <i>O<sub>i</sub></i> is what a rung reaches and <i>X<sub>i</sub></i> what it can be handed:</p>
+<div class="eq"><span class="lbl">(5)</span><span data-tex="\prod_i |O_i| \;\le\; \prod_i |X_i| \;=\; |G|/|C| \;\le\; |G|/|K|">∏|Oᵢ| ≤ ∏|Xᵢ| = |G|/|C| ≤ |G|/|K|</span></div>
+<p>All four quantities are exact integers, computed with Schreier–Sims. <i>C</i> is the set of relabellings that swap identical-looking pieces, and <i>K</i> a subgroup of it found by search. If the two ends are equal, every rung reaches everything. The Maltese ladder is certified complete in 30 s. One Skewby Copter Plus ladder was not: the certificate found a 3-coset gap and a witness state, before any training time was spent.</p>
+
+<figure class="wide">
+<div style="max-width:900px">
+<div class="seg" role="group" aria-label="Puzzle">
+<button id="p-maltese" aria-pressed="true">Maltese Gear Cube</button><button id="p-tangram" aria-pressed="false">Tangram Cube Extreme</button><button id="p-skewby" aria-pressed="false">Skewby Copter Plus</button>
+</div>
+<div class="legend"><span><i style="background:var(--tab)"></i>exact table</span><span><i style="background:var(--net)"></i>value network</span></div>
+<div id="rungs" class="bars" aria-live="polite"></div>
+<p id="rung-note" class="muted" style="font:14px Poppins,system-ui,sans-serif;margin-top:12px"></p>
+</div>
+<figcaption><b>Figure 3.</b> Where the solution length comes from, rung by rung, on 100 acceptance states. The large learned rungs carry most of it.</figcaption>
+</figure>
+<div class="callouts wide">
+<div><b>1 / 3000</b><p>The share of gear colourings that the 132 short macros could reach. Generation alone did not guarantee that walks reach the states the solver hands over.</p></div>
+<div><b>31 → 945 qt</b><p>Rung costs of a hand-designed chain of small ring rungs, still growing at each step. One learned ring rung costs 247.4.</p></div>
+<div><b>2 → 11 actions</b><p>Mixing length of a Skewby rung after capping how many slots a macro may disturb. That rung went from 50–80% solved to 100% in 9 minutes.</p></div>
+</div>
+
+<h2 id="s5"><span class="n">5</span>One value network per puzzle</h2>
+<p>A ladder solves one rung at a time and cannot trade cost between rungs. The next step was one network <i>V</i> over the whole puzzle. Its actions are the union of every rung's macros, and a <a class="t" href="#g-mask">mask</a> allows each <a class="t" href="#g-phase">phase</a> only its own rung's actions. The rungs enter as a fixed <a class="t" href="#g-shaping">potential</a> <i>H</i>, a weighted count of unsolved pieces. The network only learns the correction <i>r</i>:</p>
+<div class="eq"><span class="lbl">(6)</span><span data-tex="V(s) = H(s) + r_\theta(s)">V(s) = H(s) + r(s)</span></div>
+<aside class="sn"><b>Potential-based shaping</b> [5, 6] changes where training starts, not the answer it converges to. That is what Figure 4 shows.</aside>
+<p>On the Tangram Cube Extreme, one 8.6 M-parameter MLP passes acceptance at <b>80.2 steps against the ladder's 90.0</b>. It is shorter on 90 of 100 states. Almost all of the gain is in the last rung: one search across all rungs can finish the large pieces in the way that leaves the small ones cheapest.</p>
+
+<figure class="wide">
+<div style="max-width:900px">
+<div class="legend"><span><i style="background:var(--tab)"></i>with the rung potential (16/16 solved at every test)</span><span><i style="background:var(--warm)"></i>plain DAVI (states solved shown where below 16)</span><span><i style="background:var(--mid)"></i>ladder on these states, 91.2</span></div>
+<div style="height:290px"><svg id="curve" height="290" style="width:100%;display:block" role="img" aria-label="Mean solution steps against training minutes for shaped and plain DAVI on the Tangram Cube Extreme."></svg></div>
+</div>
+<figcaption><b>Figure 4.</b> Mean steps per solve on 16 fixed deep scrambles during training. With the potential, every state is solved from minute 10. Plain DAVI solves none before minute 31 and all of them from minute 61. Both end at the same length (79.6 vs 80.2 steps on the 100 acceptance states, a difference that is not significant).</figcaption>
+</figure>
+
+<p>The same recipe failed on the Maltese. Each target is the least of 72 to 696 noisy child values, and that minimum selects the children the network happens to underrate. Every refresh of the target network made this worse (Figure 5). <a class="t" href="#g-twin">Twin networks</a> stopped the collapse, but the corner values first went flat, then inverted. The measured limit is precision per rung: one network covering five rungs was 4 to 7 times less precise per rung than the ladder's own networks. What worked instead was <a class="t" href="#g-distil">distillation</a>. A 42.5 M-parameter network learned the ladder's values by plain regression, with no bootstrapping. It passed 100/100 at 413.2 qt, against the ladder's 406.1, using no tables at solve time.</p>
+<figure class="wide">
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:24px;max-width:900px">
+<div><p class="muted" style="font:13.5px Poppins,system-ui,sans-serif;margin-bottom:6px">Value of deep test states (qt)</p><div class="bars" id="drift1"></div></div>
+<div><p class="muted" style="font:13.5px Poppins,system-ui,sans-serif;margin-bottom:6px">Value of a fully mixed ring (qt)</p><div class="bars" id="drift2"></div></div>
+</div>
+<figcaption><b>Figure 5.</b> One DAVI network over the whole Maltese cube: its predicted values sink as training proceeds (orange), far below what the ladder actually spends (grey). The ladder's own ring network is also low, but precise enough to rank moves (RMS error 2.9 qt, where one macro costs 12).</figcaption>
+</figure>
+
+<h2 id="s6"><span class="n">6</span>A token network shared across puzzles</h2>
+<p>The networks so far read a fixed-size vector built for one puzzle. A network meant to handle many puzzles, including unseen ones, cannot depend on any puzzle's numbering, colours or size. The design rests on four choices:</p>
+<ul class="contrib">
+<li>One <a class="t" href="#g-token">token</a> per piece slot, so the input can have any length.</li>
+<li>Colours only as equality with the goal, so recolouring changes nothing.</li>
+<li>Geometry only as pairwise invariants, so rotating or mirroring the puzzle changes nothing.</li>
+<li>Moves described by what they do, never by their names.</li>
+</ul>
+<p>The ladder supplies only the macros and the phase masks. At solve time no table is consulted.</p>
+
+<h3><span class="n">6.1</span>What the transformer reads</h3>
+<p>There are three groups of tokens. Group 1 is the <b>piece slots</b>: 73 on the Maltese, 104 on the Tangram Extreme, 20 on the 3x3x3. Each piece token has 17 numbers:</p>
+<ul class="contrib">
+<li>Seven describe the slot and never change: how many slots of this kind exist, how many classes the slot can show, how many look-alikes it has, and where it sits on the 3D model.</li>
+<li>Ten come from the current state: whether the slot is correct, the piece's turn as an angle, and how many single moves it is from a slot where it would look solved (its home distance).</li>
+</ul>
+<p>Groups 2 and 3 are the move tokens, described in Section 6.2. Relations between pairs of tokens do not become tokens. They enter as an <a class="t" href="#g-bias">attention bias</a>: a number added to the attention score between two tokens. Seventeen of the relations are fixed: same orbit, same piece, distance in moves, and geometric invariants such as Legendre polynomials of direction dot products. One changes with the state: <i>H</i>[<i>b</i>, <i>q</i>] = 1 when the piece now in slot <i>b</i> would look solved in slot <i>q</i>. Identical pieces simply have several valid homes.</p>
+
+<h3><span class="n">6.2</span>Move tokens: generator tokens and action tokens</h3>
+<aside class="sn"><b>Why describe moves by their effect?</b> A name like “U” or a macro index means nothing on another puzzle. What a move does to the pieces (moves this slot there, puts that piece home) is described the same way on every puzzle. DeepCubeAF [4] found that giving the action set as input raised R² on unseen 15-puzzle variants from 0.46 to 0.98.</aside>
+<p>Moves enter the network in two ways.</p>
+<p><b>Generator tokens</b> (group 2) describe the puzzle's mechanics. There is one per turning axis: U, L and F on the Maltese, five on the Tangram. Moves that are powers of one permutation share a token. A generator token has 5 numbers: log of its order, whether it is a half turn, the share of positions it moves, how many moves its family has, and whether it has geometry. Its relations enter the attention bias:</p>
+<ul class="contrib">
+<li>To each slot: is it moved by this generator, how long is its cycle, and the angle between the slot and the axis.</li>
+<li>To each other generator: do they commute, the angle between their axes, how far their regions overlap.</li>
+</ul>
+<p>They sit in the encoder beside the piece tokens, so every piece can read which axes can move it. These tokens are what let one network read puzzles whose axes differ in number and angle.</p>
+<p><b>Action tokens</b> (group 3) describe the moves allowed right now: one token per allowed macro in the current phase. That is 6 on the Maltese corners rung and 696 on its gear parity rung. They do not enter the encoder. They act as queries in a small decoder that reads the encoder's tokens through cross-attention, so one encoder pass serves every action. An action token is built from three parts:</p>
+<ul class="contrib">
+<li><b>Its effect on this state</b>, pooled from the encoder tokens of the slots it moves. Here <i>μ</i>(<i>a</i>, <i>p</i>) is a learned code of where action <i>a</i> sends slot <i>p</i>:</li>
+</ul>
+<div class="eq"><span class="lbl">(7)</span><span data-tex="e(s,a) \;=\; \sum_{p\ \text{moved by } a} (U h_p) \odot \mu(a,p)">e(s,a) = Σ over moved slots p of (U h_p) ⊙ μ(a,p)</span></div>
+<ul class="contrib">
+<li><b>Five exact child features</b>: change in <i>H</i>, change in correct slots, whether the phase changes, whether the goal is reached, and the cost.</li>
+<li><b>Five static facts</b>: cost, whether it is a primitive move, share of positions moved, log word length, and generators used.</li>
+</ul>
+<p>Inside the decoder, the bias of action <i>a</i> on slot <i>p</i> records whether <i>a</i> moves <i>p</i>, lands it home, takes it out of home, leaves it home, and how its home distance changes. Its bias on generator <i>g</i> records how <i>a</i>'s word uses <i>g</i>. The output is an advantage <i>A</i>(<i>s</i>, <i>a</i>), which gives every action's value from one pass:</p>
+<div class="eq"><span class="lbl">(8)</span><span data-tex="Q(s,a) = c(a) + H(s\cdot a) + r(s) + A(s,a)">Q(s,a) = c(a) + H(s·a) + r(s) + A(s,a)</span></div>
+<p>The <a class="t" href="#g-qhead">Q head</a> shortlists the best κ × <i>W</i> children of a beam of width <i>W</i>, and <i>V</i> re-scores only those. Figure 6 shows all three groups for real Maltese states, taken from the trained checkpoints.</p>
+
+<figure class="wide" id="inputs-fig">
+<div class="lab" id="lab">
+<div class="seg" id="pick" role="group" aria-label="Choose a state"></div>
+<p id="stnote" class="muted" style="margin:0 0 10px">Loading the Maltese network inputs…</p>
+<div class="readout" id="readout"></div>
+<div class="labgrid">
+<div>
+<svg class="cube" id="cube" role="img" aria-label="The 73 piece slots of the Maltese Gear Cube drawn at their 3D positions; filled dots are correct, hollow dots wrong."></svg>
+<div class="legend" id="cubekey"></div>
+<p class="muted" style="font-size:13px;margin:4px 0 0">Drag to rotate. Click a dot to inspect its token.</p>
+</div>
+<div>
+<p style="margin:0 0 2px;font-weight:600" id="tokname">Token</p>
+<p class="muted" style="margin:0 0 6px;font-size:13px" id="tokmeta"></p>
+<div class="feat" id="tokfeat"></div>
+</div>
+</div>
+<h4 style="margin:22px 0 4px;font-size:15px">Group 1: all 73 piece tokens × 17 numbers (this state)</h4>
+<p class="muted" style="font-size:13px;margin:0 0 6px">One row per slot and one column per number, each column scaled to its own largest value. Left of the bar: fixed slot facts. Right: numbers from the state. Click a row to inspect it.</p>
+<div class="glab" id="glab"></div>
+<canvas id="grid" height="10" aria-label="Heat map of the 73 by 17 piece token inputs"></canvas>
+<p class="muted" style="font-size:13px;margin:4px 0 0" id="gread">Hover a cell.</p>
+<h4 style="margin:22px 0 4px;font-size:15px">Group 2: generator tokens</h4>
+<p class="muted" style="font-size:13px;margin:0 0 8px">The same for every state. Choose one to see, on the cube, which slots it moves (a relation that enters the attention bias).</p>
+<div class="scroll"><table id="gentab"></table></div>
+<h4 style="margin:22px 0 4px;font-size:15px">Group 3: action tokens, best four by the Q head</h4>
+<p class="muted" style="font-size:13px;margin:0 0 8px" id="actnote"></p>
+<div class="scroll"><table id="acttab"></table></div>
+<div id="actdetail" style="margin-top:12px"></div>
+</div>
+<figcaption><b>Figure 6.</b> The transformer's actual input for six Maltese states, from the trained checkpoints. <i>V</i> comes from the 2.75 M-parameter network that solves the Maltese 16/16. Actions come from its Q head (3.3 M parameters), and “teacher” is the ladder's value. In the one-turn state the Q head ranks the undo move U′ first, at Q = 1. Its <i>V</i> of 239 reflects the training target, which charges every later rung its average cost (Section 9). The full explorer is <code>visualization/network_inputs/</code> in the repository.</figcaption>
+</figure>
+
+<h3><span class="n">6.3</span>Architecture</h3>
+<figure class="wide scroll">
+<svg class="dia" viewBox="0 0 1040 400" style="min-width:820px" role="img" aria-label="Architecture: piece and generator tokens go through an input layer into a 4-block transformer with pair-relation attention bias; pooling and an MLP give r, V equals H plus r. Action tokens read the encoder through two cross-attention layers to give A, and Q equals cost plus H of the child plus r plus A.">
+<g font-size="13">
+<rect class="box" x="10" y="30" width="190" height="52" rx="5"/><text x="22" y="52" font-weight="600">73 piece tokens</text><text x="22" y="70" class="t-s">17 numbers each</text>
+<rect class="box" x="10" y="96" width="190" height="52" rx="5"/><text x="22" y="118" font-weight="600">3 generator tokens</text><text x="22" y="136" class="t-s">5 numbers each</text>
+<rect class="box" x="10" y="176" width="190" height="52" rx="5"/><text x="22" y="198" font-weight="600">Pair relations</text><text x="22" y="216" class="t-s">17 fixed + colour match H</text>
+<path class="ar" d="M200 56 H240 V88 H256" marker-end="url(#ah)"/><path class="ar" d="M200 122 H240 V100"/>
+<rect class="box" x="258" y="66" width="120" height="52" rx="5"/><text x="270" y="88" font-weight="600">Linear</text><text x="270" y="106" class="t-s">→ 192 per token</text>
+<path class="ar" d="M378 92 H408" marker-end="url(#ah)"/>
+<rect class="box" x="410" y="20" width="230" height="196" rx="6"/>
+<text x="425" y="44" font-weight="600">Encoder, 4 blocks</text>
+<text x="425" y="64" class="t-s">pre-norm RMSNorm, 8 heads</text><text x="425" y="80" class="t-s">one shared attention,</text><text x="425" y="96" class="t-s">a feed-forward per group</text>
+<rect x="425" y="108" width="200" height="22" rx="3" style="fill:var(--tint)"/><text x="433" y="124" font-size="12">softmax(QKᵀ/√d + bias)</text>
+<rect x="425" y="136" width="200" height="22" rx="3" style="fill:var(--tint)"/><text x="433" y="152" font-size="12">+ feed-forward, repeated × 4</text>
+<text x="425" y="196" class="t-s">d 192 · 2.75 M parameters</text>
+<path class="ar" d="M200 202 H408" marker-end="url(#ah)"/><text x="300" y="196" class="t-s">attention bias</text>
+<path class="ar" d="M640 92 H670" marker-end="url(#ah)"/>
+<rect class="box" x="672" y="60" width="170" height="64" rx="5"/><text x="684" y="84" font-weight="600">Attention pooling</text><text x="684" y="102" class="t-s">→ MLP → r(s)</text>
+<path class="ar" d="M842 92 H866" marker-end="url(#ah)"/>
+<rect class="box-a" x="868" y="60" width="162" height="64" rx="5"/><text x="880" y="84" font-weight="600">V(s) = H(s) + r(s)</text><text x="880" y="102" class="t-s">H: fixed rung potential</text>
+<rect class="box" x="10" y="290" width="190" height="64" rx="5"/><text x="22" y="312" font-weight="600">Action tokens</text><text x="22" y="330" class="t-s">one per allowed macro;</text><text x="22" y="346" class="t-s">effect, child features, facts</text>
+<path class="ar" d="M200 322 H408" marker-end="url(#ah)"/>
+<rect class="box" x="410" y="290" width="230" height="64" rx="5"/><text x="425" y="312" font-weight="600">Action decoder</text><text x="425" y="330" class="t-s">2 cross-attention layers;</text><text x="425" y="346" class="t-s">one encoder pass serves all</text>
+<path class="ar" d="M525 216 V288" marker-end="url(#ah)"/><text x="534" y="256" class="t-s">reads tokens</text>
+<path class="ar" d="M640 322 H670" marker-end="url(#ah)"/>
+<rect class="box-a" x="672" y="290" width="358" height="64" rx="5"/><text x="684" y="312" font-weight="600">Q(s,a) = c(a) + H(child) + r(s) + A(s,a)</text><text x="684" y="330" class="t-s">A learns r(child) − r(s), one action's scale.</text><text x="684" y="346" class="t-s">Q shortlists κ × width children; V cuts to width.</text>
+</g>
+</svg>
+<figcaption><b>Figure 7.</b> The token network. Top row: the V network that solves the Maltese 16/16. Bottom row: the action decoder and Q head, added for speed. They rank every child of a parent in one pass, where otherwise V would value each child separately.</figcaption>
+</figure>
+<p>The piece tokens were the step that made the Maltese work. An earlier network read one token per sticker and saw colours only as matches with the goal, so it had to discover the pieces itself. It solved 0 of 16 test states. With piece tokens, the 2.75 M-parameter network solved 16 of 16 at 451.8 qt. At the same beam width its teacher needs 498.3, and the student was shorter on 12 of the 16 states. Its limit is throughput: about 12,000 positions a second, against 250,000 or more for an MLP.</p>
+
+<h3><span class="n">6.4</span>The network finds the rungs by itself</h3>
+<p>The network is never told which rung a state is on. Yet the attention its value head pays to each kind of piece follows the ladder: corners first, then gear rotation, gear colour, and finally the ring.</p>
+<figure class="wide">
+<div class="scroll" style="max-width:900px"><div class="heat" id="heat" style="min-width:520px"></div></div>
+<figcaption><b>Figure 8.</b> Share (%) of the value head's attention-pooling weight per kind of piece, averaged over states sampled in each phase of the solve. Trained 16/16 Maltese checkpoint.</figcaption>
+</figure>
+
+<h3><span class="n">6.5</span>Training across puzzles</h3>
+<p>Every <a class="t" href="#g-distil">teacher</a> must first solve 50 deep scrambles of its own puzzle. The student is trained on one puzzle per micro-batch, several puzzles per optimiser step, and the puzzles' shares are re-weighted by their <a class="t" href="#g-regret">regret</a>. Pilot 1 (2.75 M parameters, 251 training minutes, no puzzle id among its inputs) learned eight puzzles at once (Figure 9).</p>
+<figure class="wide"><div class="bars" id="pilot" style="max-width:900px"></div>
+<figcaption><b>Figure 9.</b> Extra length over each teacher on 16 screen states, counting only states both solved. Four puzzles match the teacher exactly. David's Gear is bimodal: 11 states are near the teacher (+13%) and 5 get lost in its last phase.</figcaption></figure>
+<p>The <a class="t" href="#g-zeroshot">zero-shot</a> test held out the original Tangram Cube entirely. The networks supply every value, and that puzzle's own ladder supplies only its phases and moves. With a wide beam even a value-free search solves this small puzzle, so the narrow beams are the real test. The multi-puzzle network transfers positively, although it stays well short of the teacher. A network trained on the Tangram Extreme alone transfers negatively.</p>
+<figure class="wide"><div id="zs" style="max-width:900px"></div>
+<figcaption><b>Figure 10.</b> Zero-shot on the held-out original Tangram Cube: extra length over the teacher (log scale) at three beam widths; 16 states, one seed, so these are indications. “No values” is the untrained network, which outputs a constant. At beam 1 (greedy) the multi-puzzle network solves 15/16, no values 1/16, the Tangram-only network 0/16.</figcaption></figure>
+
+<h2 id="s7"><span class="n">7</span>Experiments that worked and failed</h2>
+<p>Each entry is a measured run, with the number that decided it and what it changed in the design.</p>
+<div class="wide">
+<div class="seg" role="group" aria-label="Filter experiments"><button data-f="all" aria-pressed="true">All</button><button data-f="ok" aria-pressed="false">Worked</button><button data-f="no" aria-pressed="false">Failed</button><button data-f="mix" aria-pressed="false">Mixed</button></div>
+<p class="muted" style="font:13.5px Poppins,system-ui,sans-serif;margin:0 0 8px"><b style="color:var(--ink)">Table 2.</b> Experiment ledger.</p>
+<div class="ledger" id="ledger"></div>
+</div>
+
+<h2 id="s8"><span class="n">8</span>Results by puzzle</h2>
+<div class="wide scroll">
+<table class="stack">
+<caption><b>Table 3.</b> Solvers that pass, by puzzle. qt = quarter turns; PASS = 100 of 100 deep scrambles solved and replayed.</caption>
+<thead><tr><th>Puzzle</th><th>Size</th><th>Given as</th><th>Solver</th><th>Measured</th></tr></thead>
+<tbody>
+<tr><td>Maltese Gear Cube</td><td>4.5 × 10<sup>58</sup> visible</td><td>Hand-written, verified tables</td><td>Ladder: 3 tables + 2 networks</td><td>PASS, 406.1 qt, 12.2 s per state</td></tr>
+<tr><td>Maltese Gear Cube</td><td>same</td><td>same</td><td>One 42.5 M network, no tables</td><td>PASS, 413.2 qt (+7.2, SE 6.6), 53.8 s</td></tr>
+<tr><td>Maltese Gear Cube</td><td>same</td><td>Tables only, one command</td><td>Designed ladder, autopilot-trained</td><td>PASS, 431.7 qt; about 5 h from tables to verdict</td></tr>
+<tr><td>Tangram Cube Extreme</td><td>4.75 × 10<sup>28</sup></td><td>3D model, compiled</td><td>Ladder / one MLP</td><td>PASS 90.0 steps / PASS 80.2 steps (all-table ladder 138.3)</td></tr>
+<tr><td>Tangram Cube (original)</td><td>111,974,400</td><td><code>.npz</code> file only</td><td>Designed ladder</td><td>PASS, 19.7 moves, 12 s from file to verdict</td></tr>
+<tr><td>David's Gear Cube</td><td></td><td>Tables</td><td>Designed ladder</td><td>PASS from scratch in 73.6 min</td></tr>
+<tr><td>Curvy Copter</td><td>586,323,739,637,911,270,195,200,000 cube-shape positions</td><td>Simulator shape graph</td><td>Shape graph + loops</td><td>Count matches the published figure digit for digit</td></tr>
+<tr><td>Curvy Copter Plus</td><td></td><td>Per-pose legality oracle</td><td>Masked-DAVI shape rung + home ladder</td><td>200/200 simulator scrambles, 279 moves, 1.7 s</td></tr>
+<tr><td>Skewby Copter Plus</td><td>10<sup>94.3</sup> home-shape states</td><td>Simulator export, 4,172 poses</td><td>7 learned rungs, certified complete</td><td>PASS, 635.6 moves, 5.5 s</td></tr>
+<tr><td>8-puzzle</td><td>181,440</td><td>Tables with blockers</td><td>Loops at the home shape, then a table</td><td>PASS, 26.5 moves (optimal averages about 22)</td></tr>
+</tbody></table>
+</div>
+
+<h2 id="s9"><span class="n">9</span>Limitations and open questions</h2>
+<aside class="sn"><b>Metrics.</b> The half-turn metric (HTM) counts a half turn as one move. Quarter turns count it as two. Bram Cohen's solver reports HTM.</aside>
+<p><b>Length is set by the ladder's shape.</b> Bram Cohen's table-based Maltese solver [7] averages 135 face turns, using about 50 GB of tables. This ladder's 406.1 qt is 349.4 in the same metric, 2.6 times longer. The cause is the ladder's shape, not the networks. Pinning solved pieces makes each later rung's macros longer: 4 qt after the corners, 12 after the gears. The largest rung also comes last. Counting with each rung's own actions puts a floor of about 297 qt under this ladder, even with perfect networks. Cohen's chain restricts which moves are allowed (down to ⟨U, R2, F2⟩), so every rung keeps one- or two-turn generators. Subgroup-chain rungs are the fix, and rule 6 shows the designer can find them.</p>
+<p><b>Ranking sibling moves on hard rungs.</b> On David's Gear's last phase, a per-piece additive model explains only 6–15% of the differences between sibling moves. On the Tangram it explains 54–64%. The student ranks at about that level, and neither more samples nor more parameters changed it. Attention does capture the non-additive part elsewhere: sibling rank correlation 0.24 → 0.54 on David's Gear and 0.37 → 0.87 on the 3x3x3. A wider Q shortlist (8×) compensates, bringing David's Gear from 155.8 to 101.3 moves.</p>
+<p><b>Landing.</b> Short scrambles of 10–20 moves still get solutions as long as deep scrambles on the Maltese. Two causes add up. The training targets charge every later rung its average cost, so they cannot tell a cheap <a class="t" href="#g-landing">landing</a> from an expensive one. And the ring's values are compressed: it is predicted at about 95 where it costs 204 or more. Landing-aware targets have not helped yet.</p>
+<p><b>Large cubes.</b> The 5x5x5 has no exact subgroup chain in either lattice tried. Its look-alike centres create hidden factors of 39,200 and 2 × 10<sup>10</sup> in the middle rungs. The way through is a rung that sees the whole state and tests subgroup membership exactly. It has not been built.</p>
+<p><b>Transfer across families.</b> Pilot 1 solves 0 of 8 held-out 24-puzzles, because its only tile puzzle was 3x3. A specialist trained on the 15-puzzle solves all 8 and beats Manhattan distance by 13–31%. Transfer needs the family in the training set.</p>
+<p><b>Compute.</b> Everything here ran on one laptop GPU. DeepCubeA-scale data, about 10 billion states, is out of reach on it.</p>
+
+<h2 id="refs">Sources</h2>
+<ol class="refs">
+<li>Agostinelli, McAleer, Shmakov, Baldi. Solving the Rubik's cube with deep reinforcement learning and search. <i>Nature Machine Intelligence</i> 1 (2019). <a href="https://doi.org/10.1038/s42256-019-0070-z">doi.org/10.1038/s42256-019-0070-z</a></li>
+<li>Agostinelli. The DeepXube software package for solving pathfinding problems with learned heuristic functions and search (2026). <a href="https://arxiv.org/abs/2603.23873">arxiv.org/abs/2603.23873</a></li>
+<li>Agostinelli et al. Q* search: heuristic search with deep Q-networks. <a href="https://arxiv.org/abs/2102.04518">arxiv.org/abs/2102.04518</a></li>
+<li>Khandelwal, Sheth, Agostinelli. DeepCubeAF. RLC 2025.</li>
+<li>Ng, Harada, Russell. Policy invariance under reward transformations. ICML 1999.</li>
+<li>Wiewiora. Potential-based shaping and Q-value initialization are equivalent. JAIR 2003.</li>
+<li>Bram Cohen. maltese_scramble. <a href="https://github.com/bramcohen/maltese_scramble">github.com/bramcohen/maltese_scramble</a> (comparison only).</li>
+<li>Chervov et al. CayleyPy. <a href="https://arxiv.org/abs/2502.18663">arxiv.org/abs/2502.18663</a></li>
+</ol>
+
+<h2 id="glossary"><span class="n">A</span>Glossary of terms</h2>
+<p>Plain-language definitions, in roughly the order the paper uses them.</p>
+<dl class="gloss" id="gl">
+<dt id="g-state">State</dt><dd>One arrangement of the puzzle: the colour at every sticker position, plus counters for parts that turn in place.</dd>
+<dt id="g-move">Move, generator</dt><dd>One physical turn, stored as a table saying where every position's content goes. Generators are the basic turns from which every other sequence is built (U, L, F on the Maltese).</dd>
+<dt id="g-qt">Quarter turn (qt)</dt><dd>One 90° turn of a face. A half turn counts as 2. The Maltese lengths are in quarter turns; other puzzles use their own single move or simulator step.</dd>
+<dt id="g-group">Group</dt><dd>The set of all states reachable from solved, viewed as the rearrangements that produce them. Doing two rearrangements in a row gives another one in the set.</dd>
+<dt id="g-subgroup">Subgroup</dt><dd>A smaller group inside the puzzle's group. Example: every state with the corners solved that can be reached while keeping them solved.</dd>
+<dt id="g-coset">Coset</dt><dd>The set of states that look the same to one rung. For the corners rung, all states with the same corner arrangement form one coset, whatever else is scrambled. The number of cosets is how many situations that rung must tell apart.</dd>
+<dt id="g-rung">Rung</dt><dd>One stage of the solver. It solves one part of the puzzle (corners, gear colours, the ring…) using only moves that leave earlier rungs solved.</dd>
+<dt id="g-ladder">Ladder</dt><dd>The ordered list of rungs, from the scrambled puzzle down to solved. Mathematically, a chain of nested subgroups G₀ ⊃ G₁ ⊃ … ⊃ {solved}.</dd>
+<dt id="g-bits">Bits</dt><dd>The logarithm base 2 of a count. A part with N possible arrangements has log₂ N bits, and each bit halves the possibilities. Bits add where counts multiply: the Maltese rungs' 21.8 + 23 + 23 + 51.5 + 75.5 = 194.8 bits, and 2^194.8 ≈ 4.5 × 10^58 states.</dd>
+<dt id="g-orbit">Orbit</dt><dd>The set of positions a sticker can ever reach under the moves. Corner stickers only reach corner positions, for example.</dd>
+<dt id="g-piece">Piece, slot</dt><dd>A piece is a group of stickers that always move together. A slot is a place a piece can sit. Pieces are found automatically from the move tables.</dd>
+<dt id="g-feature">Feature</dt><dd>What one rung looks at: for example, which corner is in each corner slot and how it is twisted. Features are chosen so that a move's effect on them depends only on them.</dd>
+<dt id="g-macro">Macro</dt><dd>A fixed sequence of moves used as one action. It changes the current rung's pieces but leaves earlier rungs solved. Its cost is its length in moves.</dd>
+<dt id="g-mitm">Meet in the middle</dt><dd>List every short move sequence. Two sequences that leave the solved part the same differ by a valid macro. This finds every macro up to twice the listed length.</dd>
+<dt id="g-schreier">Schreier generators</dt><dd>A group-theory construction that turns the previous rung's table into macros that are guaranteed to generate everything the next rung needs.</dd>
+<dt id="g-table">Exact table</dt><dd>A precomputed list of the true distance to solved for every coset of a rung. It is feasible up to about 6 × 10^7 cosets, and it needs no learning.</dd>
+<dt id="g-value">Cost-to-go, value V(s)</dt><dd>The estimated number of moves still needed to solve from state s. A value network learns it; an exact table stores it.</dd>
+<dt id="g-davi">DAVI</dt><dd>Deep approximate value iteration (DeepCubeA). Train V on states made by scrambling from the goal, with the target “cheapest action cost + V of where it leads”.</dd>
+<dt id="g-bellman">Bellman backup</dt><dd>The one-step look-ahead target y(s) = min over actions of [cost + V(next state)], with y = 0 at the goal.</dd>
+<dt id="g-target">Target network</dt><dd>A frozen copy of V used to compute the training targets. It is refreshed from the live network once the fit is good enough.</dd>
+<dt id="g-walk">Random walk, deep scramble</dt><dd>A random walk is a sequence of random moves from solved; training states come from walks. A deep scramble is 2,000–5,000 random moves, which gives an effectively random state.</dd>
+<dt id="g-mixing">Mixing length</dt><dd>How many random actions it takes before a rung's pieces look fully scrambled, measured as the point where the share of correct slots stops changing. Training walks are set to 3.5 times this length.</dd>
+<dt id="g-beam">Beam search, width W</dt><dd>At each step, expand the W most promising states, score their children by cost so far plus V, and keep the best W. A larger width is slower but more thorough.</dd>
+<dt id="g-accept">Acceptance test</dt><dd>The pass/fail rule: 100 deep scrambles, each solved within a time limit scaled to the puzzle, and each solution replayed on the simulator. All 100 means PASS.</dd>
+<dt id="g-cert">Coverage certificate</dt><dd>An exact count, made with Schreier–Sims, proving that each rung's actions can reach every situation it can be handed. If not, it produces a witness state that cannot be solved.</dd>
+<dt id="g-phase">Phase</dt><dd>The rung a state is currently on, meaning its first unsolved rung.</dd>
+<dt id="g-mask">Mask</dt><dd>The list of actions allowed in the current phase. The trainer and the search apply it; the network is never told about it.</dd>
+<dt id="g-shaping">Shaping potential H</dt><dd>A fixed estimate (a weighted count of unsolved pieces) added to the network's output, so training starts from a sensible value. It changes where training starts, not the answer it converges to.</dd>
+<dt id="g-twin">Twin networks</dt><dd>Two value networks that each pick the best child but are scored by the other's value: the double estimator of double Q-learning. It reduces the downward bias of taking a minimum over noisy values.</dd>
+<dt id="g-distil">Distillation, teacher, student</dt><dd>Training a network (the student) to copy values from solvers that already work (the teachers), by plain regression rather than bootstrapping from itself.</dd>
+<dt id="g-token">Token</dt><dd>One input item of a transformer. Here there is one per piece slot, one per turning axis and one per allowed action.</dd>
+<dt id="g-bias">Attention bias</dt><dd>A number added to the attention score between two tokens, describing their relation (same piece, how many moves apart, angle between them). It lets pair information in without adding tokens.</dd>
+<dt id="g-qhead">Q head, κ</dt><dd>Q(s, a) estimates the cost of taking action a and then solving. It scores every child of a state in one pass. The search keeps the best κ × W children by Q, then re-scores them with V.</dd>
+<dt id="g-regret">Regret</dt><dd>Moves lost per decision compared with the teacher's best choice. Zero means the student always picks as well as the teacher.</dd>
+<dt id="g-zeroshot">Zero-shot</dt><dd>Solving a puzzle the network never trained on, with no further training.</dd>
+<dt id="g-specialist">Specialist, pilot</dt><dd>A specialist is a token network trained on one puzzle. A pilot is a trial multi-puzzle network; pilot 1 has 2.75 M parameters and eight puzzles.</dd>
+<dt id="g-landing">Landing</dt><dd>The state in which one rung hands the puzzle to the next. Different landings can make later rungs cheaper or dearer.</dd>
+<dt id="g-bandaged">Bandaged, jumbling puzzle</dt><dd>A puzzle where some moves are blocked in some states. These are reduced to a shape graph (shapes linked by legal moves) and loops: move sequences that return to the home shape and can therefore be used anywhere.</dd>
+</dl>
+
+<footer>Every figure and number on this page comes from the project's own runs and notes: <code>docs/hierarchical_solver.md</code>, <code>autonomy.md</code>, <code>one_network.md</code>, <code>universal_network.md</code>, <code>bandaged.md</code>, <code>certificate.md</code> and <code>visualization/</code>.</footer>
+</main>
+<div id="pop" role="tooltip"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const f=(v,d=2)=>{if(v==null||!isFinite(v))return '–';let s=(+v).toFixed(d);if(s.includes('.'))s=s.replace(/0+$/,'').replace(/\.$/,'');if(s==='-0')s='0';return s.replace('-','−')};
+
+if(window.katex)document.querySelectorAll('[data-tex]').forEach(e=>{try{katex.render(e.dataset.tex,e,{displayMode:true,throwOnError:false})}catch(_){}});
+
+const pop=$('pop');
+function showPop(a){const id=(a.getAttribute('href')||'').slice(1);const dt=document.getElementById(id);if(!dt)return;const dd=dt.nextElementSibling;
+ pop.innerHTML=`<b>${esc(dt.textContent)}</b>${esc(dd?dd.textContent:'')}`;pop.style.display='block';
+ const r=a.getBoundingClientRect(),w=Math.min(340,innerWidth-24);pop.style.maxWidth=w+'px';
+ let x=r.left+scrollX;x=Math.min(x,scrollX+innerWidth-w-12);pop.style.left=Math.max(12,x)+'px';pop.style.top=(r.bottom+scrollY+8)+'px'}
+document.querySelectorAll('a.t').forEach(a=>{a.addEventListener('mouseenter',()=>showPop(a));a.addEventListener('focus',()=>showPop(a));a.addEventListener('mouseleave',()=>pop.style.display='none');a.addEventListener('blur',()=>pop.style.display='none')});
+
+const P={
+ maltese:{unit:'quarter turns',note:'Hand ladder: 406.1 qt per solve after merging adjacent turns. The designed ladder replaces the two gear-rotation tables (76.0 together) with one network over 2⁴⁶ rotation states, at 65.3.',
+  r:[['corners','3,674,160 cosets · 6 moves',10.5,0],['gear parity','8,388,608 cosets · 696 macros',27.2,0],['gear rotation','8,388,608 cosets · 669 macros',48.8,0],['gear colour','3.2 × 10¹⁵ cosets · 376 macros',88.4,1],['ring','5.4 × 10²² cosets · 72 macros',247.4,1]]},
+ tangram:{unit:'steps',note:'Hand ladder: 90.0 steps. One network over the whole puzzle: 80.2 (frame 8.1, large 46.0, small 30.4), with almost all of the gain in the last rung.',
+  r:[['frame','3,456 cosets · 7 moves',7.4,0],['large pieces','163 macros',47.1,1],['small pieces','192 macros',40.4,1]]},
+ skewby:{unit:'cost units, about 2 per move',note:'Seven learned rungs on the home-shape puzzle (10⁹⁴·³ states), certified complete; PASS at 635.6 moves. Rung 3 has only 49 macros, of 24–32 moves each, and takes 41% of the length.',
+  r:[['rung 0','orbit 2',14.9,1],['rung 1','orbit 4, support capped',63.6,1],['rung 2','orbits 4 + 5',89.4,1],['rung 3','orbit 6, 49 macros',529.2,1],['rung 4','orbit 3',247.7,1],['rung 5','orbit 1',119.2,1],['rung 6','orbit 0 + bridge word',225.4,1]]}};
+function rungs(k){const d=P[k],mx=Math.max(...d.r.map(x=>x[2]));
+ $('rungs').innerHTML=d.r.map(([n,s,v,net])=>`<div class="bar"><div>${n}<small>${s}</small></div><div class="track" title="${n}: ${v} ${d.unit}"><div class="fill ${net?'n':'t'}" style="width:${v/mx*80}%"></div><span class="val" style="left:${v/mx*80}%">${v}</span></div></div>`).join('');
+ $('rung-note').textContent=d.note+' Units: '+d.unit+'.';
+ for(const b of Object.keys(P))$('p-'+b).setAttribute('aria-pressed',b===k)}
+for(const b of Object.keys(P))$('p-'+b).addEventListener('click',()=>rungs(b));
+rungs('maltese');
+
+const hbars=(el,rows,mx)=>{el.innerHTML=rows.map(([l,v,c])=>`<div class="bar" style="grid-template-columns:minmax(90px,120px) minmax(0,1fr)"><div>${l}</div><div class="track" title="${l}: ${v}"><div class="fill ${c}" style="width:${v/mx*78}%"></div><span class="val" style="left:${v/mx*78}%">${v}</span></div></div>`).join('')};
+hbars($('drift1'),[['update 36',396,'w'],['update 52',366,'w'],['update 68',239,'w'],['ladder spends',427,'']],440);
+hbars($('drift2'),[['update 36',161,'w'],['update 52',128,'w'],['update 68',100,'w'],['ladder spends',247,'']],440);
+
+const HC=['Corners','Centres','Edges','Gear colour','Gear rotation'];
+const HR=[['corners',[60.8,1.3,2.5,4.4,31.1]],['gear parity',[0.6,0.6,1.3,2.3,95.2]],['gear rotation',[0.2,0.2,0.4,0.8,98.3]],['gear colour',[0.7,0.3,0.5,82.2,16.3]],['ring',[1.2,30.7,62.7,2.5,2.8]],['solved',[15.4,24.9,40.4,11.8,7.5]]];
+$('heat').innerHTML='<div class="h">Phase</div>'+HC.map(c=>`<div class="h">${c}</div>`).join('')+HR.map(([n,v])=>`<div class="r">${n}</div>`+v.map((x,i)=>`<div title="${n}, ${HC[i]}: ${x}%" style="background:color-mix(in srgb,var(--net) ${Math.round(Math.sqrt(x/100)*100)}%,var(--card));color:${x>30?'#fff':'var(--ink)'}">${x}</div>`).join('')).join('');
+
+const PL=[['2x2x2',0,'10.94 vs 10.94'],['Skewb',0,'8.38 vs 8.38'],['8-puzzle',0,'21.69 vs 21.69'],['Pyraminx',1.3,'14.38 vs 14.19'],['Tangram Extreme',4.5,'91.94 vs 87.94'],['Helicopter',5.2,'50.69 vs 48.19'],['3x3x3',12.5,'53.94 vs 47.94'],["David's Gear",49.9,'13/16 solved · 114.8 vs 77.3']];
+$('pilot').innerHTML=PL.map(([n,v,s])=>`<div class="bar"><div>${n}<small>${s}</small></div><div class="track" title="${n}: +${v}%"><div class="fill${v>20?' w':' n'}" style="width:${Math.max(v/50*78,0.4)}%"></div><span class="val" style="left:${v/50*78}%">${v?'+'+v+'%':'at teacher'}</span></div></div>`).join('');
+
+const ZS=[['Beam 1,024',[['Multi-puzzle network',9],['Tangram-only network',9],['No values',4]]],['Beam 64',[['Multi-puzzle network',25],['Tangram-only network',213],['No values',64]]],['Beam 8',[['Multi-puzzle network',307],['Tangram-only network',3640,' (647 steps)'],['No values',976]]]];
+const lg=v=>Math.log10(1+v)/Math.log10(4000)*76;
+$('zs').innerHTML=ZS.map(([b,rows])=>`<p style="margin:14px 0 6px;font:600 14px Poppins,system-ui,sans-serif">${b}</p><div class="bars">`+rows.map(([n,v,e],i)=>`<div class="bar"><div>${n}</div><div class="track" style="height:20px" title="${n}, ${b}: +${v.toLocaleString('en-US')}%"><div class="fill ${i==0?'n':i==1?'w':''}" style="width:${lg(v)}%"></div><span class="val" style="left:${lg(v)}%">+${v.toLocaleString('en-US')}%${e||''}</span></div></div>`).join('')+'</div>').join('');
+
+const shaped=[[10,122.3],[21,92.2],[31,81.9],[41,79.6],[51,80.3],[61,77.8],[71,78.4],[81,79.7],[92,79.4]];
+const plain=[[31,100.0,2],[41,91.7,9],[61,82.1,16],[71,80.4,16],[81,79.4,16],[91,78.2,16]];
+const svg=$('curve');
+function draw(){const W=svg.clientWidth||600,Hh=290,m={l:44,r:16,t:20,b:34};
+ const x=t=>m.l+t/95*(W-m.l-m.r),y=v=>m.t+(125-v)/50*(Hh-m.t-m.b);
+ let s='';for(const v of [80,90,100,110,120])s+=`<line x1="${m.l}" x2="${W-m.r}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${m.l-8}" y="${y(v)+4}" text-anchor="end" font-size="12" fill="var(--soft)" font-family="Poppins,sans-serif">${v}</text>`;
+ for(const t of [0,20,40,60,80])s+=`<text x="${x(t)}" y="${Hh-10}" text-anchor="middle" font-size="12" fill="var(--soft)" font-family="Poppins,sans-serif">${t} min</text>`;
+ s+=`<line x1="${m.l}" x2="${W-m.r}" y1="${y(91.2)}" y2="${y(91.2)}" stroke="var(--mid)" stroke-dasharray="5 4"/><text x="${W-m.r}" y="${y(91.2)-6}" text-anchor="end" font-size="12" fill="var(--soft)" font-family="Poppins,sans-serif">ladder 91.2</text>`;
+ const line=(p,c)=>`<polyline fill="none" stroke="${c}" stroke-width="2" points="${p.map(q=>x(q[0])+','+y(q[1])).join(' ')}"/>`;
+ s+=line(shaped,'var(--tab)')+line(plain,'var(--warm)');
+ for(const [t,v] of shaped)s+=`<circle cx="${x(t)}" cy="${y(v)}" r="5" fill="var(--tab)" stroke="var(--card)" stroke-width="2"><title>With potential, minute ${t}: ${v} steps, 16/16</title></circle>`;
+ for(const [t,v,n] of plain)s+=`<circle cx="${x(t)}" cy="${y(v)}" r="5" fill="var(--warm)" stroke="var(--card)" stroke-width="2"><title>Plain DAVI, minute ${t}: ${v} steps, ${n}/16</title></circle>`+(n<16?`<text x="${x(t)+9}" y="${y(v)+4}" font-size="12" fill="var(--ink)" font-family="Poppins,sans-serif">${n}/16</text>`:'');
+ s+=`<text x="${x(10)+9}" y="${y(122.3)+4}" font-size="12" fill="var(--ink)" font-family="Poppins,sans-serif">with potential</text><text x="${x(31)}" y="${y(100)-12}" text-anchor="middle" font-size="12" fill="var(--ink)" font-family="Poppins,sans-serif">plain DAVI: 0 solved before minute 31</text>`;
+ svg.innerHTML=s;svg.setAttribute('viewBox',`0 0 ${W} ${Hh}`)}
+const ro=new ResizeObserver(draw);ro.observe(svg);
+
+const L=[
+['ok','Ladder','Subgroup ladder for the Maltese Gear Cube','PASS 100/100 at 406.1 qt, 12.2 s each. The earlier single network for the whole cube flattened at a predicted distance of about 18 and solved nothing beyond 24 qt.','Tables where a rung fits in memory, networks only where it does not.'],
+['no','Ladder','Gear colour rung with one bridge macro','19 of the first 30 states, every failure a timeout in that rung; 451 qt where it did solve (88 after the fix).','Generating the group is a weak guarantee. Walks must reach the states the solver hands over.'],
+['no','Ladder','A chain of small ring rungs','Exact-table rung costs grew 31 → 53 → 118 → 466 → 945 qt.','Every cheap ring macro mixes centres and edges. One learned ring rung costs 247.4.'],
+['ok','Compiler','3D model → move tables','Tangram Extreme compiles in 0.1 s to 120 positions. Its group order matches the published figure, and 51 solutions replay on the simulator\'s own 3D engine.','A sticker\'s centre alone is not a position; its normal is needed.'],
+['ok','Autonomy','One command, no settings by hand','Tangram Extreme PASS at 97.5 steps in 68 min. Maltese PASS at 431.7 qt. Original Tangram from an .npz file to PASS in 12 s. Autopilot networks match hand-trained ones (405.6 vs 406.1 qt).','Walk length = 3.5 × mixing length; train until every test state is solved, then until the length stops falling.'],
+['mix','Autonomy','Automatic ladder design','Passes, but longer than the hand ladders: Maltese 431.7 vs 406.1, Tangram 97.5 vs 90.0. Its single gear-rotation network beat the two hand tables (65.3 vs 76.0).','The scoring rule cannot value a rung that finishes the puzzle, so the last rung is never merged.'],
+['ok','One network','Whole Tangram Extreme in one MLP','PASS at 80.2 steps against 90.0; shorter on 90 of 100 states.','One search across rungs leaves the last rung cheapest.'],
+['mix','One network','Rung reward shaping','With shaping 16/16 from minute 10; plain DAVI 16/16 only from minute 61. Same final length.','Potential-based shaping changes the start, not the fixed point.'],
+['no','One network','No action mask on the Tangram','2/16 solved after 12 updates, 0/4 after 24. Targets fell 58.4 → 36.9 toward true single-move distance, and search ran out of time with 362 actions per state.','The per-rung mask is part of what makes one network work.'],
+['no','One network','Maltese by DAVI in one network','Values sank with every refresh (deep states 396 → 239 against 427 real). Twins stopped the collapse, but corner values flattened, then inverted.','Precision per rung: a minimum over 72–696 noisy siblings selects the underrated ones.'],
+['ok','One network','Maltese distilled into one network','PASS 100/100 at 413.2 qt with no tables. It needed rung keys, so the beam stopped filling with copies of one gear-colour position.','Regression on a teacher avoids the bootstrapping drift.'],
+['no','Token net','Q-learning from scratch (Tangram)','Oscillated: 16/16 at 31 min, 1/16 at 46 min; small-phase values 20–33 steps above the teacher.','From a good start the same training holds, so it fails when learning from scratch. A threshold bug was also found.'],
+['ok','Token net','Ranking loss and home distances','Q head at κ = 2: 81.1 steps against the teacher\'s 78.3, meeting Gate A. The ranking loss with cosine decay matched 2.6 × the parameters and 3 × the training.','The plain loss sent 20–60 × less gradient into ranking than into V.'],
+['no','Token net','Sticker tokens on the Maltese','0/16 solved after 180 min (teacher 16/16).','The network had to discover pieces from colour matches.'],
+['ok','Token net','Piece tokens on the Maltese','16/16 at 451.8 qt with 2.75 M parameters; shorter than its teacher at equal width on 12 of 16.','Its limit is throughput, not inputs.'],
+['ok','Multi-puzzle','Pilot 1: eight puzzles, one network','Four puzzles at the teacher\'s length; Tangram +4.5%, Helicopter +5.2%, 3x3x3 +12.5%, David\'s Gear 13/16 at +50%.','Regret weighting cut the Tangram gap from +18% to +4.5%; three times the samples did not fix David\'s Gear.'],
+['mix','Multi-puzzle','Zero-shot on the original Tangram','At beam 64: +25% for the multi-puzzle network, +64% with no values, +213% for a Tangram-only network.','Some knowledge transfers; a single-puzzle network transfers negatively.'],
+['no','Multi-puzzle','Zero-shot on the 24-puzzle','Pilot 1: 0/8. A 15-puzzle specialist: 8/8, beating Manhattan distance by 13–31%.','Transfer needs the family in training.'],
+['mix','Multi-puzzle','Pilot 2 (16.8 M parameters)','Stopped early by its plateau rule: David\'s Gear 0/16, Tangram 0/16. After the steering run (66k steps): 8/16, 4/16, 3x3x3 14/16.','David\'s Gear failures all die in its last phase, on states the student wrongly values as nearly solved.'],
+['ok','Multi-puzzle','On-policy replay buffer','Closed V\'s error on the student\'s own search states (−2.46 → −0.03). With an 8 × Q shortlist, David\'s Gear went from 155.8 to 101.3 moves, 63/64 solved.','What remains is the Q head\'s sibling ranking.'],
+['no','Multi-puzzle','Action decoder for the Q head','Regret equal to the MLP head\'s at every check, 1.4–1.8 × slower.','The hard rung\'s value is non-additive; the head is not the bottleneck.'],
+['ok','Search','Reserve 1/8 of the beam for the most advanced phase','5x5x5 teacher 12/16 → 16/16; toy still 30/30 optimal; Tangram unchanged.','Crossing a rung raised the teacher value, so ranking by f alone cut every state that had just finished a rung.'],
+['ok','Bandaged','Shape graph + loops (Curvy Copter)','Cube-shape count equals the published 586,323,739,637,911,270,195,200,000. The shortest jumbling loops found match the simulator\'s hand-written combo, unseen.','It also found that the published half-turn count counts one factor of 2 twice.'],
+['ok','Bandaged','Curvy Copter Plus, Skewby Copter Plus','Curvy Plus 200/200 simulator scrambles, 279 moves. Skewby Plus PASS, 635.6 moves, certified complete.','Legality is per pose: a twisted piece can block a move.'],
+['ok','Design','Macro locality cap (rule 7)','Skewby rung 1 went from 50–80% solved to 100% in 9 minutes.','When walks mix in 2–3 actions, look at the macros, not the network.'],
+['ok','Design','Subgroup chains (rule 6)','On the 3x3x3 it rediscovered Thistlethwaite\'s four tables (2,048 / 1,082,565 / 29,400 / 663,552).','Rungs that restrict moves keep macros short.'],
+['no','Design','Exact subgroup chain for the 5x5x5','No exact step in the middle of either lattice; hidden factors 39,200 and 2 × 10¹⁰.','Look-alike centres need a whole-state membership test.'],
+['no','Values','Landing-aware targets (Maltese)','4/15 short and 1/16 deep scrambles solved, against 15/15 and 16/16 with plain targets.','A minimum over noisy landings biases targets low.']];
+const T={ok:'Worked',no:'Failed',mix:'Mixed'};let flt='all';
+function ledger(){$('ledger').innerHTML=L.filter(e=>flt==='all'||e[0]===flt).map(([v,a,t,r,l])=>`<div class="item"><div><span class="chip ${v}">${T[v]}</span></div><div><div class="area">${a}</div><h4>${t}</h4><p>${r}</p></div><div><p class="lesson">${l}</p></div></div>`).join('');
+ document.querySelectorAll('[data-f]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.f===flt))}
+document.querySelectorAll('[data-f]').forEach(b=>b.addEventListener('click',()=>{flt=b.dataset.f;ledger()}));ledger();
+addEventListener('claude:export',e=>e.detail.setRows('#ledger',L.map(([v,a,t,r,l])=>({Verdict:T[v],Area:a,Experiment:t,Result:r,Lesson:l}))));
+
+let D=null;const S={s:2,tok:7,gen:null,act:null};const C={};const rot={yaw:0.72,pitch:0.42};
+const KIND=['corner','ring piece','gear colour','gear rotation'],KV=['--c0','--c1','--c2','--c3'];
+const PH=['corners','gear parity','gear rotation','gear colour','ring'];
+const DOC={'log slots in orbit':'How many slots of this kind exist (log scale).','slot size':'How many stickers or points make up the slot.','log classes':'How many different pieces or turns the slot can show (log scale).','look-alikes':'Share of slots where its solved piece would also look solved (gears of one colour look alike).','has geometry':'1 when the 3D model gives the slot a position.','radius':'Distance of the slot from the centre.','tilt':'Angle between the slot\'s position and its face normal.','correct':'1 if the slot shows its solved piece, turned right.','turn cos':'The piece\'s turn against its nearest home, as an angle (cosine).','turn sin':'Same angle, sine.','turned':'1 if the piece needs a turn to look solved.','home share':'Share of this kind\'s slots that are valid homes for the piece now here.','home 1 move':'1 if the piece is one move from a slot where it looks solved.','home 2 moves':'Same for 2 moves.','home 3 moves':'Same for 3 moves.','exp(-home/2)':'exp(−d/2) of that home distance d: 1 at home, smaller when far.','home unreachable':'1 if no short sequence brings it home.','log order':'How many times the turn repeats before returning to start (log).','half turn':'1 if the generator is a half turn.','share moved':'Share of positions the generator moves.','moves in family':'How many moves are powers of this generator.'};
+function resolveC(){const p=document.createElement('i');document.body.appendChild(p);for(const n of ['--ink','--soft','--line','--tint','--acc','--tab','--bg','--card','--warm','--c0','--c1','--c2','--c3']){p.style.color=`var(${n})`;C[n]=getComputedStyle(p).color}p.remove()}
+const rgb=c=>c.match(/[\d.]+/g).slice(0,3).map(Number);
+const mix=(a,b,t)=>{const x=rgb(a),y=rgb(b);return `rgb(${x.map((v,i)=>Math.round(v+(y[i]-v)*t)).join(',')})`};
+const tname=i=>{const t=D.tokens[i];return ['Corner ','Ring piece ','Gear ','Gear '][t.o]+(t.s+1)+(t.o===2?' colour':t.o===3?' rotation':'')};
+const st=()=>D.states[S.s];
+function proj(p,W,H,sc){const[x,y,z]=p;const cy=Math.cos(rot.yaw),sy=Math.sin(rot.yaw);const X=cy*x+sy*z,Z=-sy*x+cy*z;const cp=Math.cos(rot.pitch),sp=Math.sin(rot.pitch);const Y=cp*y-sp*Z,Z2=sp*y+cp*Z;return[W/2+X*sc,H/2-Y*sc,Z2]}
+function drawCube(){const svgc=$('cube');if(!D)return;const W=svgc.clientWidth||420,H=Math.round(Math.min(W*0.85,400));svgc.setAttribute('viewBox',`0 0 ${W} ${H}`);svgc.style.height=H+'px';
+ const sc=Math.min(W,H)*0.3,P=p=>proj(p,W,H,sc);let out='';
+ const V=[];for(const a of[-1,1])for(const b of[-1,1])for(const c of[-1,1])V.push([a,b,c]);
+ for(let i=0;i<8;i++)for(let j=i+1;j<8;j++){let dd=0;for(let k=0;k<3;k++)if(V[i][k]!==V[j][k])dd++;if(dd!==1)continue;const a=P(V[i]),b=P(V[j]);const back=(a[2]+b[2])/2<-0.2;out+=`<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="${C['--soft']}" stroke-width="1" ${back?'stroke-dasharray="4 4" opacity=".5"':''}/>`}
+ const s=st();let arrows='';
+ const act=S.act!=null&&s.q?s.q.acts[S.act]:null;
+ if(act){for(const[b,dst,e]of act.eff){const a=P(D.tokens[b].xyz),c=P(D.tokens[dst].xyz);const col=e[1]?C['--acc']:e[2]?C['--warm']:C['--soft'];if(b===dst){arrows+=`<circle cx="${a[0]}" cy="${a[1]}" r="11" fill="none" stroke="${col}" stroke-width="2"/>`;continue}const dx=c[0]-a[0],dy=c[1]-a[1],Lh=Math.hypot(dx,dy)||1,ux=dx/Lh,uy=dy/Lh,ex=c[0]-ux*8,ey=c[1]-uy*8;arrows+=`<line x1="${a[0]}" y1="${a[1]}" x2="${ex}" y2="${ey}" stroke="${col}" stroke-width="2" opacity="${Math.min(a[2],c[2])<0?.45:.95}"/><polygon points="${ex+ux*6},${ey+uy*6} ${ex-uy*4},${ey+ux*4} ${ex+uy*4},${ey-ux*4}" fill="${col}"/>`}}
+ const order=D.tokens.map((t,i)=>[i,P(t.xyz)]).sort((a,b)=>a[1][2]-b[1][2]);
+ for(const[i,q]of order){const t=D.tokens[i];const col=C[KV[t.o]];const ok=s.T[i]===t.g;const op=q[2]<-0.05?0.3:1;
+  const r=t.o===0?7:t.o===1?6:t.o===2?4:8;const ring=t.o===3;
+  if(S.gen!=null&&!D.pg_moved[i][S.gen]){out+=`<g data-i="${i}" opacity="${op*0.5}"><circle cx="${q[0]}" cy="${q[1]}" r="3" fill="${C['--soft']}"/></g>`;continue}
+  out+=`<g data-i="${i}" opacity="${op}" style="cursor:pointer">`+(i===S.tok?`<circle cx="${q[0]}" cy="${q[1]}" r="${r+6}" fill="none" stroke="${C['--ink']}" stroke-width="2"/>`:'')+`<circle cx="${q[0]}" cy="${q[1]}" r="${r}" fill="${ring?'none':ok?col:C['--card']}" stroke="${col}" stroke-width="${ring?2.5:2}" ${ring&&!ok?'stroke-dasharray="3 2"':''} ${ring?'pointer-events="stroke"':''}><title>${esc(tname(i))} (${ok?'correct':'wrong'})</title></circle></g>`}
+ svgc.innerHTML=out+arrows}
+function bindCube(){const svgc=$('cube');let drag=null;
+ svgc.addEventListener('pointerdown',e=>{drag={x:e.clientX,y:e.clientY,m:0,t:e.target};svgc.setPointerCapture(e.pointerId)});
+ svgc.addEventListener('pointermove',e=>{if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;drag.m+=Math.abs(dx)+Math.abs(dy);drag.x=e.clientX;drag.y=e.clientY;if(drag.m>4){rot.yaw+=dx*0.012;rot.pitch=Math.max(-1.4,Math.min(1.4,rot.pitch+dy*0.012));drawCube()}});
+ svgc.addEventListener('pointerup',()=>{if(drag&&drag.m<=4){const g=drag.t.closest&&drag.t.closest('g[data-i]');if(g){S.tok=+g.dataset.i;renderTok();drawCube();drawGrid()}}drag=null})}
+function renderPick(){$('pick').innerHTML=D.states.map((s,i)=>`<button data-s="${i}" aria-pressed="${i===S.s}">${esc(s.label)}</button>`).join('');
+ const s=st();$('stnote').innerHTML=esc(s.note)+(s.phase<5?` Current rung: <b>${PH[s.phase]}</b>, with ${D.phases[s.phase].actions} allowed actions.`:'');
+ const wrong=s.T.filter((v,i)=>v!==D.tokens[i].g).length;
+ $('readout').innerHTML=[[f(s.V,1),'V, the network'],[f(s.VT,1),'teacher (ladder)'],[f(s.H,1),'H, the potential'],[f(s.r,1),'r, network output'],[wrong+' / 73','tokens wrong']].map(([b,t])=>`<div><b>${b}</b><span>${t}</span></div>`).join('')}
+function renderTok(){const i=S.tok,s=st(),t=D.tokens[i];const v=D.tok[i].concat(s.dyn[i]),names=D.feat.tok.concat(D.feat.dyn);
+ $('tokname').textContent=tname(i);const ok=s.T[i]===t.g;
+ $('tokmeta').textContent=`${KIND[t.o]} · class now ${s.T[i]}, solved class ${t.g} · ${ok?'correct':'wrong'}`+(t.la>1?` · ${t.la} slots would look solved for its piece`:'');
+ let h='';const m=Math.max(1,...v.map(Math.abs));
+ v.forEach((x,k)=>{if(k===0)h+='<div class="hd">7 fixed numbers: the slot</div>';if(k===7)h+='<div class="hd">10 numbers from this state</div>';const w=Math.min(50,Math.abs(x)/m*50);h+=`<span title="${esc(DOC[names[k]]||'')}">${esc(names[k])}</span><span class="v">${f(x,2)}</span><span class="b"><i class="${x<0?'neg':''}" style="left:${x<0?50-w:50}%;width:${w}%"></i></span>`});
+ $('tokfeat').innerHTML=h}
+function drawGrid(){const cv=$('grid');if(!D)return;const s=st();const W=cv.clientWidth,gut=136,cols=17,cw=(W-gut)/cols,ch=7,gap=6;const yOf=i=>i*ch+D.tokens[i].o*gap;const Hh=73*ch+3*gap;
+ $('glab').style.gridTemplateColumns=`${gut}px repeat(17,minmax(0,1fr))`;
+ const dpr=devicePixelRatio||1;cv.width=W*dpr;cv.height=Hh*dpr;cv.style.height=Hh+'px';const x=cv.getContext('2d');x.setTransform(dpr,0,0,dpr,0,0);x.clearRect(0,0,W,Hh);
+ const vals=D.tokens.map((t,i)=>D.tok[i].concat(s.dyn[i]));const mx=[...Array(cols)].map((_,c)=>Math.max(1e-9,...vals.map(r=>Math.abs(r[c]))));
+ x.font='12px Poppins,sans-serif';x.textBaseline='middle';
+ for(let o=0;o<4;o++){const idx=D.tokens.map((t,i)=>t.o===o?i:-1).filter(i=>i>=0);const y0=yOf(idx[0]),y1=yOf(idx[idx.length-1])+ch;x.fillStyle=C[KV[o]];x.fillRect(0,y0,4,y1-y0);x.fillStyle=C['--ink'];x.fillText(KIND[o]+'s ('+idx.length+')',10,(y0+y1)/2)}
+ vals.forEach((r,i)=>{r.forEach((v,c)=>{const tt=Math.min(1,Math.abs(v)/mx[c]);x.fillStyle=v===0?C['--tint']:mix(C['--tint'],v>0?C['--tab']:C['--warm'],Math.sqrt(tt));x.fillRect(gut+c*cw,yOf(i),Math.ceil(cw)-1,ch-1)});if(i===S.tok){x.strokeStyle=C['--ink'];x.lineWidth=1.5;x.strokeRect(gut,yOf(i)-.5,W-gut,ch)}});
+ x.fillStyle=C['--ink'];x.fillRect(gut+7*cw-1,0,2,Hh);
+ const hit=e=>{const b=cv.getBoundingClientRect();const py=e.clientY-b.top,px=e.clientX-b.left;let i=-1;for(let k=0;k<73;k++)if(py>=yOf(k)&&py<yOf(k)+ch){i=k;break}return[i,Math.floor((px-gut)/cw)]};
+ cv.onmousemove=e=>{const[i,c]=hit(e);$('gread').textContent=(i<0||c<0||c>=cols)?'Hover a cell.':`${tname(i)} · ${D.feat.tok.concat(D.feat.dyn)[c]} = ${f(vals[i][c],3)}`};
+ cv.onclick=e=>{const[i]=hit(e);if(i>=0){S.tok=i;renderTok();drawCube();drawGrid()}}}
+function renderGen(){const g=D.feat.gen;
+ $('gentab').innerHTML='<thead><tr><th>Generator</th>'+g.map(n=>`<th class="n" title="${esc(DOC[n]||'')}">${esc(n)}</th>`).join('')+'<th class="n">slots it moves</th><th></th></tr></thead><tbody>'+D.gen.map((row,k)=>`<tr${S.gen===k?' class="sel"':''}><td><b>${esc(D.gen_names[k])}</b></td>`+row.map(v=>`<td class="n">${f(v,2)}</td>`).join('')+`<td class="n">${D.pg_moved.filter(r=>r[k]>0).length} of 73</td><td><button data-g="${k}" aria-pressed="${S.gen===k}">${S.gen===k?'Hide':'Show on cube'}</button></td></tr>`).join('')+'</tbody>'}
+function renderAct(){const s=st();
+ if(!s.q){$('actnote').textContent='The solved state has no rung left, so there are no actions to score.';$('acttab').innerHTML='';$('actdetail').innerHTML='';return}
+ $('actnote').textContent=`This state is in the ${PH[s.q.k]} rung, which allows ${s.q.n} actions; each is one action token. Shown: the four the Q head ranks best. Choose one to draw its effect on the cube.`;
+ const A=s.q.acts;if(S.act!=null&&S.act>=A.length)S.act=null;
+ $('acttab').innerHTML='<thead><tr><th>Action (move word)</th><th class="n">Cost</th><th class="n">Q(s,a)</th><th class="n">cost + V(child)</th><th class="n">cost + teacher(child)</th><th class="n">slots moved</th></tr></thead><tbody>'+A.map((a,j)=>`<tr class="click${S.act===j?' sel':''}" data-a="${j}" tabindex="0"><td><code>${esc(a.w)}</code></td><td class="n">${a.cost}</td><td class="n">${f(a.Q,1)}</td><td class="n">${f(a.cv,1)}</td><td class="n">${f(a.ct,1)}</td><td class="n">${a.eff.length}</td></tr>`).join('')+'</tbody>';
+ if(S.act==null){$('actdetail').innerHTML='';return}
+ const a=A[S.act];const home=a.eff.filter(e=>e[2][1]).length,leave=a.eff.filter(e=>e[2][2]).length;
+ const row=(names,vals)=>names.map((n,k)=>`<span>${esc(n)}</span><span class="v">${f(vals[k],2)}</span><span></span>`).join('');
+ $('actdetail').innerHTML=`<div class="labgrid"><div><p style="margin:0 0 4px;font-weight:600">The token for <code>${esc(a.w)}</code></p><div class="feat"><div class="hd">5 child features (exact, scaled as the network sees them)</div>${row(D.feat.child,a.x)}<div class="hd">5 static facts</div>${row(D.feat.act,a.act)}</div></div><div><p style="margin:0 0 4px;font-weight:600">Its relations (decoder bias)</p><p class="muted" style="font-size:13px;margin:0 0 6px">To piece slots: it moves ${a.eff.length} slots, lands ${home} home and takes ${leave} out of home. On the cube, teal arrows land home, orange leave home, grey stay wrong, and a circle means turned in place.</p><div class="scroll"><table><thead><tr><th>To generator</th>${D.feat.ag.map(n=>`<th class="n">${esc(n)}</th>`).join('')}</tr></thead><tbody>${a.ag.map((r,k)=>`<tr><td>${esc(D.gen_names[k])}</td>${r.map(v=>`<td class="n">${f(v,2)}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div></div>`}
+function renderAll(){renderPick();renderTok();renderGen();renderAct();drawCube();drawGrid()}
+$('cubekey').innerHTML=KIND.map((k,i)=>`<span><i style="${i===3?`border:2px solid var(${KV[i]});background:none`:`background:var(${KV[i]})`}"></i>${k}</span>`).join('')+'<span>filled = correct, hollow = wrong</span>';
+$('lab').addEventListener('click',e=>{const b=e.target.closest('[data-s],[data-g],tr[data-a]');if(!b||!D)return;
+ if(b.dataset.s!=null){S.s=+b.dataset.s;S.act=null;renderAll()}
+ else if(b.dataset.g!=null){const k=+b.dataset.g;S.gen=S.gen===k?null:k;S.act=null;renderGen();renderAct();drawCube()}
+ else{const j=+b.dataset.a;S.act=S.act===j?null:j;S.gen=null;renderGen();renderAct();drawCube()}});
+$('lab').addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches('tr[data-a]')){e.preventDefault();e.target.click()}});
+const ro2=new ResizeObserver(()=>{if(D){drawCube();drawGrid()}});ro2.observe($('lab'));
+fetch('inputs.json').then(r=>r.json()).then(d=>{D=d;resolveC();
+ $('glab').innerHTML='<span></span>'+D.feat.tok.concat(D.feat.dyn).map(n=>`<span title="${esc(DOC[n]||'')}">${esc(n)}</span>`).join('');
+ bindCube();renderAll()}).catch(()=>{$('stnote').textContent='The input data (inputs.json) could not be loaded.'});
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{if(D){resolveC();drawCube();drawGrid()}});
+new MutationObserver(()=>{if(D){resolveC();drawCube();drawGrid()}}).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+}
+</script>
+</body>
+</html>

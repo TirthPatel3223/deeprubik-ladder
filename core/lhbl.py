@@ -42,16 +42,26 @@ class SearchNodes:
     backed_up: torch.Tensor     # (n, N) the LHBL target; 0 at the goal
 
 
+def goal_values(tq: TorchQuotient, states: torch.Tensor, goal_value: ValueFn | None) -> tuple[torch.Tensor, torch.Tensor]:
+    """(is_goal, value at the goal) of states (N, S): 0 there, or ``goal_value`` of the goal states. A rung whose
+    goal is a set of states with different costs still to pay (core/landing.py) gives ``goal_value``."""
+    at = tq.is_goal(states)
+    val = torch.zeros(states.shape[0], device=states.device)
+    if goal_value is not None and bool(at.any()):
+        val[at] = goal_value(states[at]).reshape(-1).float()
+    return at, val
+
+
 @torch.no_grad()
 def limited_horizon_search(tq: TorchQuotient, h_fn: ValueFn, starts: torch.Tensor, expansions: int,
-                           weight: float = 0.3) -> SearchNodes:
+                           weight: float = 0.3, goal_value: ValueFn | None = None) -> SearchNodes:
     """Best-first search from every state of ``starts`` (n, S), up to ``expansions`` nodes each, then the backup.
 
     A state is expanded once per search. A search ends when the goal is the node it would expand next, as in A*; the
     goal is a node of the result only where a search starts on it. Without that end, the rest of the expansions
     pile up around the goal and the training states drift towards it. Duplicates are found with the 64-bit hash of
     the beam search. Memory grows with n * expansions * actions, so the caller passes the starts in chunks. All costs
-    must be positive."""
+    must be positive. A goal state counts with ``goal_value`` (0 without it)."""
     if expansions < 1:
         raise ValueError("expansions must be at least 1")
     dev = tq.device
@@ -65,6 +75,7 @@ def limited_horizon_search(tq: TorchQuotient, h_fn: ValueFn, starts: torch.Tenso
     node_g = torch.zeros((n, N), device=dev)
     valid = torch.zeros((n, N), dtype=torch.bool, device=dev)
     goal = torch.zeros((n, N), dtype=torch.bool, device=dev)
+    goal_v = torch.zeros((n, N), device=dev)               # the value of a goal node
     # one slot per (expanded node, action): the child's hash and h, and its f while it waits to be expanded
     child_hash = torch.zeros((n, N * A), dtype=torch.int64, device=dev)
     child_h = torch.zeros((n, N * A), device=dev)
@@ -80,10 +91,10 @@ def limited_horizon_search(tq: TorchQuotient, h_fn: ValueFn, starts: torch.Tenso
             cur = tq.step(states[rows, parent], action)    # junk where the search has ended
             g = node_g[rows, parent] + costs[action]
             running = running & torch.isfinite(f_best) & ~tq.is_goal(cur)
-        at_goal = tq.is_goal(cur)
+        at_goal, at_goal_v = goal_values(tq, cur, goal_value)
         cur_hash = tq.hash(cur)
         states[:, t], node_hash[:, t], node_g[:, t], valid[:, t] = cur, cur_hash, g, running
-        goal[:, t] = at_goal
+        goal[:, t], goal_v[:, t] = at_goal, at_goal_v
         if t:                                              # closed now: no other copy of it waits any longer
             open_f[:, :t * A].masked_fill_((child_hash[:, :t * A] == cur_hash[:, None]) & running[:, None], inf)
         running = running & ~at_goal                       # a search that starts on the goal has nothing to do
@@ -94,7 +105,8 @@ def limited_horizon_search(tq: TorchQuotient, h_fn: ValueFn, starts: torch.Tenso
         m = live.numel()
         kids = tq.step_all(cur[live]).reshape(m * A, -1)
         h = h_fn(kids).reshape(-1).float()
-        h = torch.where(tq.is_goal(kids), torch.zeros_like(h), h).reshape(m, A)
+        kid_goal, kid_goal_v = goal_values(tq, kids, goal_value)
+        h = torch.where(kid_goal, kid_goal_v, h).reshape(m, A)
         kid_hash = tq.hash(kids).reshape(m, A)
         slot = slice(t * A, (t + 1) * A)
         child_hash[live, slot], child_h[live, slot] = kid_hash, h
@@ -106,7 +118,7 @@ def limited_horizon_search(tq: TorchQuotient, h_fn: ValueFn, starts: torch.Tenso
 
     def backup(child_value: torch.Tensor) -> torch.Tensor:
         y = (edge + child_value).reshape(n, N, A).min(dim=2).values
-        return torch.where(goal, torch.zeros_like(y), y)
+        return torch.where(goal, goal_v, y)
 
     one_step = backup(child_h)
 
@@ -117,7 +129,7 @@ def limited_horizon_search(tq: TorchQuotient, h_fn: ValueFn, starts: torch.Tenso
     node_of = order.gather(1, pos)
 
     # shortest cost to the frontier through the search graph (it has cycles, so sweep until nothing changes)
-    value = torch.where(goal, 0.0, inf)
+    value = torch.where(goal, goal_v, inf)
     for _ in range(N + 1):
         new = backup(torch.where(expanded, value.gather(1, node_of), child_h))
         if torch.equal(new, value):

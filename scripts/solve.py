@@ -4,12 +4,17 @@
     python scripts/solve.py --random 50 --beam 4096
     python scripts/solve.py --puzzle tangram_extreme --scramble "U2' F R U3 D' L"
     python scripts/solve.py --puzzle tangram_extreme --random 50 --replay-json runs/tangram_solutions.json
+    python scripts/solve.py --state "0,0,4,1,..."                               # a state, e.g. read off a real puzzle
 
 Each puzzle reads and writes its own notation. Maltese Gear Cube: moves U, L, F and their inverses
 U', L', F'; a number after a move repeats it (U2, F'3); lengths in quarter turns and face turns (a single
 or double turn of a face counts one, a triple or quadruple turn two). Tangram Cube: U, D (60° steps;
 U2 = 120°, U3 = 180°, U2' = 120° anticlockwise) and the flips F, R, L, as in its simulator; lengths in
 steps (each 60° step or flip) and turns (a corner-layer turn by any amount, or a flip).
+
+A --state (the puzzle's coordinates, comma or space separated, or a .json / .npy file) is first checked to be
+legal (core/certify.py: some element of the puzzle's group shows it); an illegal one, such as a single twisted
+corner, is reported and not solved.
 
 Every solution is replayed on the reference simulator (the verified move tables) before it is
 reported; a solution that does not reach the solved state is an error, not a result.
@@ -68,6 +73,7 @@ def main() -> None:
     ap.add_argument("--radius", type=int, default=7)
     ap.add_argument("--cache", default=None, help="ladder cache (default: see scripts/build_ladder.py)")
     ap.add_argument("--scramble", default=None, help="a scramble in the puzzle's notation")
+    ap.add_argument("--state", default=None, help="a state to solve: its coordinates, or a .json / .npy file of them")
     ap.add_argument("--random", type=int, default=0, help="solve this many random scrambles and print statistics")
     ap.add_argument("--scramble-len", type=int, default=None, help="length of each random scramble (default: the puzzle's)")
     ap.add_argument("--seed", type=int, default=0)
@@ -75,8 +81,8 @@ def main() -> None:
     ap.add_argument("--markdown", default=None, help="write the --scramble solution as a markdown page")
     ap.add_argument("--replay-json", default=None, help="write scrambles and solutions for the 3D model's replay check")
     args = ap.parse_args()
-    if args.scramble is None and not args.random:
-        ap.error("give --scramble or --random")
+    if args.scramble is None and args.state is None and not args.random:
+        ap.error("give --scramble, --state or --random")
 
     entry = get_puzzle(args.puzzle)
     ladders = entry.ladders()
@@ -108,6 +114,30 @@ def main() -> None:
             replays.append({"variant": entry.geometry_variant, "scramble": notation.format(scramble),
                             "solution": notation.format(word)})
         return word, per_rung, seconds
+
+    if args.state is not None:
+        from core.certify import StateCheck
+
+        src = Path(args.state)
+        if src.suffix == ".npy" and src.exists():
+            values = np.load(src)
+        elif src.suffix == ".json" and src.exists():
+            values = np.array(json.loads(src.read_text()))
+        else:
+            values = np.array([int(v) for v in args.state.replace(",", " ").split()])
+        state = values.astype(puzzle.goal.dtype)
+        verdict = StateCheck(model, structure).check(state)
+        print(f"legal: {verdict.legal} ({verdict.reason})")
+        if verdict.legal is False:
+            sys.exit(1)
+        t0 = time.time()
+        word, per_rung = ladder.solve(state, beam=args.beam)
+        if not np.array_equal(puzzle.apply_word(state, list(word)), puzzle.goal):
+            raise AssertionError("the solution does not solve the state on the reference simulator")
+        print(f"solution: {notation.format(word)}")
+        print(f"length: {notation.describe(word)}; found in {time.time() - t0:.1f} s")
+        print("per rung: " + ", ".join(f"{n} {c}" for n, c in zip(names, per_rung)))
+        print("verified: replaying the solution on the reference simulator gives the solved state")
 
     if args.scramble is not None:
         scramble = notation.parse(args.scramble)

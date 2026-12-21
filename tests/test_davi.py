@@ -79,6 +79,59 @@ def test_search_with_the_learned_value_solves_near_optimally(trained) -> None:
     assert solved.float().mean().item() > 0.2          # greedy has no memory and can cycle; beam search above does not
 
 
+def test_walk_curriculum_grows_the_longest_walk(trained) -> None:
+    q, _value, table = trained
+    value = RungValue(q, DaviConfig(res_dim=32, num_blocks=1, walk_max=12, walk_min=2, walk_curriculum=1.0),
+                      device=DEVICE)
+    for seconds, walk in ((0, 2), (30, 7), (60, 12), (600, 12)):
+        value.trained_seconds = seconds
+        assert value.walk_now() == walk
+    value.trained_seconds = 0
+    states, cost = value.scramble(2000)                      # lengths 0..2: never further than two moves
+    pos, _ = table.lookup(q.pack(states.cpu().numpy()))
+    assert cost.max().item() <= 2 and table.dist[pos].max() <= 2
+    states, cost = value.scramble(500, walk_max=10, walk_min=6)
+    assert cost.min().item() >= 6 and cost.max().item() <= 10
+    assert RungValue(q, DaviConfig(res_dim=32, num_blocks=1, walk_max=12), device=DEVICE).walk_now() == 12
+
+
+def test_path_labels_are_the_cost_left_on_a_solution_path(trained) -> None:
+    """Every labelled state lies on a path the search took to the goal, so its label bounds its exact distance from
+    above; with a good value on the toy the bound is nearly tight. One entry per state, the buffer capped."""
+    q, trained_value, table = trained
+    value = RungValue(q, DaviConfig(res_dim=256, num_blocks=2, walk_max=40, path_searches=12, path_width=64,
+                                    path_seconds=30.0, path_buffer=10_000), device=DEVICE)
+    value.net.load_state_dict(trained_value.net.state_dict())
+    stats = value.path_examples()
+    assert stats["path_solved"] == 1.0 and stats["path_buffer"] > 12
+    pos, found = table.lookup(q.pack(value.path_states.cpu().numpy()))
+    assert found.all()
+    labels = value.path_labels.cpu().numpy()
+    assert (labels >= table.dist[pos] - 1e-6).all()
+    assert (labels > 0).all()                                # the goal itself is never stored
+    assert np.mean(labels - table.dist[pos]) < 1.0
+    assert torch.unique(value.path_hash).shape[0] == value.path_hash.shape[0]
+    value.cfg.path_buffer = 5
+    value.path_examples()
+    assert value.path_states.shape[0] == 5 and (value.path_age == value.update).all()
+
+
+def test_training_with_path_labels_and_curriculum_runs_and_resumes(trained, tmp_path) -> None:
+    q, _value, _table = trained
+    cfg = DaviConfig(res_dim=64, num_blocks=1, batch_size=128, states_per_update=4000, itrs_per_update=10,
+                     walk_max=20, walk_min=3, walk_curriculum=0.02, max_updates=8, force_sync=1, test_states=50,
+                     path_searches=6, path_width=32, path_seconds=5.0, path_share=0.25)
+    value = RungValue(q, cfg, device=DEVICE)
+    value.train(log=lambda _msg: None, checkpoint=tmp_path / "rung.pt")
+    assert value.update == 8 and value.trained_seconds > 0
+    assert all("path_solved" in row and "walk" in row for row in value.history)
+    assert value.path_states is not None and value.path_states.shape[0] > 0
+    again = RungValue.from_checkpoint(q, tmp_path / "rung.pt", device=DEVICE)
+    assert again.trained_seconds == pytest.approx(value.trained_seconds)
+    assert torch.equal(again.path_labels, value.path_labels) and torch.equal(again.path_states, value.path_states)
+    assert again.cfg.path_searches == 6 and again.cfg.walk_curriculum == 0.02
+
+
 def test_checkpoint_round_trip(trained, tmp_path) -> None:
     q, value, _ = trained
     path = tmp_path / "rung.pt"

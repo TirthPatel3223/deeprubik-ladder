@@ -33,6 +33,7 @@ macros (words of up to 32 moves) that keeps rungs 0-5 solved changes the twist s
 """
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass
 from typing import Callable, Sequence
@@ -83,36 +84,91 @@ class ReachReport:
                 + (f", {int(self.unknown.sum())} undecided" if self.unknown.any() else ""))
 
 
-class ReachGroup:
-    """The group an action set generates on a rung's points, with a stabiliser chain based at the goal."""
+def _orbit_ids(n: int, gens: Sequence[np.ndarray]) -> np.ndarray:
+    """Orbit of every point under the permutations (union-find), numbered densely."""
+    parent = np.arange(n)
 
-    def __init__(self, quotient: Quotient, extra_perms: Sequence[np.ndarray] = (), node_budget: int = 20_000) -> None:
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for g in gens:
+        for p in np.flatnonzero(g != np.arange(n)):
+            a, b = find(int(p)), find(int(g[p]))
+            if a != b:
+                parent[a] = b
+    roots = np.array([find(p) for p in range(n)])
+    _, ids = np.unique(roots, return_inverse=True)
+    return ids
+
+
+class GoalChain:
+    """A permutation group on points (each generator an array: point p goes to ``perm[p]``), with an exact
+    stabiliser chain (deterministic Schreier-Sims) whose base starts with the goal points ``goal``.
+
+    The goal points are a *set*: one point per slot of a feature vector, so a group element leaves the goal state
+    unchanged when it maps the set onto itself, even if it exchanges two slots that show the same class (two
+    identical-looking pieces). Both questions below are about the set:
+
+    * ``contains_points``: does some element carry the goal set onto a given set (is a state in the goal's orbit)?
+      The sift chooses, base point by base point, which point of the set it goes to, and backtracks.
+    * ``orbit_size``: how many sets the goal set (or its first k points) is carried to: |H| / |setwise stabiliser|.
+      |H| / |pointwise stabiliser| is the product of the basic orbit lengths over the goal levels; the setwise
+      stabiliser is larger by L, the number of ways it can permute the goal points, which an orbit-stabiliser chain
+      counts exactly: L = prod_j (points of the set that goal point j can go to, by an element that maps the set onto
+      itself and fixes goal points 0 .. j-1). Each count is one sift per candidate.
+
+    Every search is bounded by ``node_budget`` sift steps; a question it cannot settle within that is answered None,
+    never guessed."""
+
+    def __init__(self, gens: Sequence[np.ndarray], goal: Sequence[int], node_budget: int = 20_000,
+                 degree: int | None = None) -> None:
         from sympy.combinatorics import Permutation, PermutationGroup
+        from sympy.combinatorics.util import _distribute_gens_by_base, _orbits_transversals_from_bsgs
 
-        self.q = quotient
-        self.offset = point_layout(quotient.radix)
+        self.goal = np.asarray(goal, dtype=np.int64)
+        if len(set(self.goal.tolist())) != len(self.goal):
+            raise ValueError("the goal points are not distinct")
         self.node_budget = node_budget
-        feats = quotient.features
-        perms = [table_point_perm(feats, t, self.offset) for t in quotient.actions.tables]
-        perms += [np.asarray(p, dtype=np.int64) for p in extra_perms]
-        uniq = {p.tobytes(): p for p in perms}
+        uniq = {np.asarray(p, dtype=np.int64).tobytes(): np.asarray(p, dtype=np.int64) for p in gens}
         self.gens = list(uniq.values())
-        self.goal = state_points(quotient.goal[None, :], self.offset)[0]
-        group = PermutationGroup([Permutation(p.tolist()) for p in self.gens])
+        self.degree = int(degree if degree is not None else (len(self.gens[0]) if self.gens else int(self.goal.max()) + 1))
+        perms = [Permutation(p.tolist()) for p in self.gens] or [Permutation(self.degree - 1)]
+        group = PermutationGroup(perms)
         base, strong = group.schreier_sims_incremental(base=[int(p) for p in self.goal])
         if [int(b) for b in base[:len(self.goal)]] != [int(p) for p in self.goal]:
             raise ValueError("the stabiliser chain does not start at the goal's points")
-        from sympy.combinatorics.util import _distribute_gens_by_base, _orbits_transversals_from_bsgs
-
         distr = _distribute_gens_by_base(base, strong)
-        transversals = _orbits_transversals_from_bsgs(base, distr, transversals_only=True)
+        basic_orbits, transversals = _orbits_transversals_from_bsgs(base, distr)
+        self.base = [int(b) for b in base]
+        self.lengths = [len(o) for o in basic_orbits]           # basic orbit lengths, every level
         self.levels = len(self.goal)
         # transversals[j][p] is an element carrying base[j] to p (as an array: arr[base[j]] == p)
         self.trans: list[dict[int, np.ndarray]] = [
             {int(p): np.asarray(u.array_form, dtype=np.int64) for p, u in transversals[j].items()}
             for j in range(self.levels)]
         self._inv: dict[tuple[int, int], np.ndarray] = {}
-        self.order_log2 = float(np.log2(float(group.order())))
+        self.order = math.prod(self.lengths)                    # exact |H|
+        self.order_log2 = math.log2(self.order) if self.order > 0 else 0.0
+        # orbits of the stabiliser of base points 0 .. l-1, for l = 0 .. levels: an element of it maps each orbit onto
+        # itself, so a set it can carry the remaining goal points onto meets every orbit as often as they do
+        self.orbit_id: list[np.ndarray] = []
+        for level in range(self.levels + 1):
+            gens_here = distr[level] if level < len(distr) else []
+            self.orbit_id.append(_orbit_ids(self.degree, [np.asarray(g.array_form) for g in gens_here]))
+        self._targets: dict[tuple[int, int], np.ndarray] = {}
+
+    def _counts_match(self, cur: np.ndarray, level: int, end: int) -> bool:
+        key = (level, end)
+        target = self._targets.get(key)
+        ids = self.orbit_id[level]
+        if target is None:
+            # ``cur`` still holds base points 0 .. level-1 themselves (fixed: orbits of their own)
+            target = np.bincount(ids[self.base[:end]], minlength=int(ids.max()) + 1)
+            self._targets[key] = target
+        return np.array_equal(np.bincount(ids[cur], minlength=len(target)), target)
 
     def _inverse(self, level: int, point: int) -> np.ndarray:
         key = (level, point)
@@ -124,29 +180,91 @@ class ReachGroup:
             self._inv[key] = inv
         return inv
 
+    def _sift(self, cur: np.ndarray, level: int, end: int, budget: list[int]) -> bool | None:
+        """Is there an element of the stabiliser of base points 0 .. level-1 carrying base points level .. end-1,
+        as a set, onto ``cur``? (The base points before ``level`` are assumed to be in place already.)"""
+        if level == end:
+            return True
+        if not self._counts_match(cur, level, end):
+            return False
+        undecided = False
+        here = self.trans[level]
+        b = self.base[level]
+        # the base point itself first (the identity): sets that are nearly the goal set are decided at once
+        order = [b] if b in set(cur.tolist()) else []
+        order += [int(p) for p in cur if int(p) != b]
+        for p in order:
+            if budget[0] <= 0:
+                return None
+            if p not in here:
+                continue
+            budget[0] -= 1
+            found = self._sift(self._inverse(level, p)[cur], level + 1, end, budget)
+            if found:
+                return True
+            undecided |= found is None
+        return None if undecided else False
+
+    def contains_points(self, pts: np.ndarray, budget: int | None = None) -> bool | None:
+        """True / False: some element does / does not carry the goal set onto the set ``pts``; None: undecided."""
+        pts = np.asarray(pts, dtype=np.int64)
+        if len(pts) != self.levels:
+            return False
+        return self._sift(pts, 0, self.levels, [self.node_budget if budget is None else budget])
+
+    def ordered_count(self, k: int | None = None) -> int:
+        """|H| / |pointwise stabiliser of goal points 0 .. k-1|: the number of ordered images of those points."""
+        k = self.levels if k is None else k
+        return math.prod(self.lengths[:k])
+
+    def set_factor(self, k: int | None = None, budget: int | None = None) -> int | None:
+        """L: |setwise stabiliser| / |pointwise stabiliser| of goal points 0 .. k-1 (module docstring), or None."""
+        k = self.levels if k is None else k
+        target = self.goal[:k]
+        in_target = set(target.tolist())
+        per_call = self.node_budget if budget is None else budget
+        total = 1
+        for j in range(k):
+            count = 0
+            for p, u in self.trans[j].items():
+                if p not in in_target:
+                    continue
+                if p == self.base[j]:
+                    count += 1                                  # the identity
+                    continue
+                found = self._sift(self._inverse(j, p)[target], j + 1, k, [per_call])
+                if found is None:
+                    return None
+                count += bool(found)
+            total *= count
+        return total
+
+    def orbit_size(self, k: int | None = None, budget: int | None = None) -> int | None:
+        """How many sets the goal set (its first k points) is carried to: |H| / |setwise stabiliser|, or None."""
+        factor = self.set_factor(k, budget)
+        if factor is None:
+            return None
+        ordered = self.ordered_count(k)
+        if ordered % factor:
+            raise ArithmeticError("the setwise stabiliser's index does not divide the ordered orbit: a bug")
+        return ordered // factor
+
+
+class ReachGroup(GoalChain):
+    """The group an action set generates on a rung's points, with a stabiliser chain based at the goal."""
+
+    def __init__(self, quotient: Quotient, extra_perms: Sequence[np.ndarray] = (), node_budget: int = 20_000) -> None:
+        self.q = quotient
+        self.offset = point_layout(quotient.radix)
+        feats = quotient.features
+        perms = [table_point_perm(feats, t, self.offset) for t in quotient.actions.tables]
+        perms += [np.asarray(p, dtype=np.int64) for p in extra_perms]
+        goal = state_points(quotient.goal[None, :], self.offset)[0]
+        super().__init__(perms, goal, node_budget=node_budget, degree=int(self.offset[-1]))
+
     def contains(self, state: np.ndarray) -> bool | None:
         """True / False: the state is / is not in the goal's orbit; None: undecided within the node budget."""
-        pts = state_points(np.asarray(state)[None, :], self.offset)[0]
-        budget = [self.node_budget]
-
-        def sift(cur: np.ndarray, level: int) -> bool | None:
-            if level == self.levels:
-                return True
-            undecided = False
-            for p in cur:
-                if budget[0] <= 0:
-                    return None
-                u = self.trans[level].get(int(p))
-                if u is None:
-                    continue
-                budget[0] -= 1
-                found = sift(self._inverse(level, int(p))[cur], level + 1)
-                if found:
-                    return True
-                undecided |= found is None
-            return None if undecided else False
-
-        return sift(pts, 0)
+        return self.contains_points(state_points(np.asarray(state)[None, :], self.offset)[0])
 
     def check(self, states: np.ndarray) -> ReachReport:
         res = [self.contains(s) for s in states]

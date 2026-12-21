@@ -26,7 +26,7 @@ explicitly is used as it is.
 
 What it can show: if a fraction p of random states falls in a part of the state space the solver never
 solves, 100 states all miss it with probability (1 - p)^100, under 5% once p >= 3%. Rarer gaps need an exact
-check on the group.
+check on the group: core/certify.py (scripts/certify_ladder.py) proves or refutes coverage exactly (docs/certificate.md).
 
 The report is a JSON file rewritten after every state, so an interrupted run resumes where it stopped (as
 long as the puzzle, the ladder and the settings are unchanged).

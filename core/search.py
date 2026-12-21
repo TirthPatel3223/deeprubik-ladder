@@ -29,13 +29,15 @@ ValueFn = Callable[[torch.Tensor], torch.Tensor]      # (N, S) uint8 -> (N,) cos
 @torch.no_grad()
 def beam_search(tq: TorchQuotient, value_fn: ValueFn, start: torch.Tensor, width: int = 4096,
                 max_steps: int = 200, weight: float = 1.0, expand_chunk: int = 1 << 15,
-                deadline: float | None = None) -> tuple[list[int], float] | None:
+                deadline: float | None = None, goal_value: ValueFn | None = None) -> tuple[list[int], float] | None:
     """Search from ``start`` (S,) to the rung's goal. Returns (actions, cost) or None.
-    Raises ``SearchTimeout`` if ``deadline`` passes before any solution is found."""
+    Raises ``SearchTimeout`` if ``deadline`` passes before any solution is found.
+    With ``goal_value`` the goal is a set of states with a cost still to pay (core/landing.py): a solution costs its
+    actions plus that value where it ends, and the search keeps the cheapest such total."""
     dev = tq.device
     start = start.to(dev).reshape(1, -1)
     if bool(tq.is_goal(start)[0]):
-        return [], 0.0
+        return [], 0.0 if goal_value is None else float(goal_value(start).reshape(-1)[0])
     n_act = tq.n_actions
     costs = tq.costs
 
@@ -65,10 +67,14 @@ def beam_search(tq: TorchQuotient, value_fn: ValueFn, start: torch.Tensor, width
             act = torch.arange(n_act, device=dev).repeat(n)
             solved = tq.is_goal(kids)
             if solved.any():
-                cand = torch.where(solved, kg, torch.full_like(kg, float("inf")))
+                total = kg
+                if goal_value is not None:
+                    total = kg.clone()
+                    total[solved] += goal_value(kids[solved]).reshape(-1).float()
+                cand = torch.where(solved, total, torch.full_like(kg, float("inf")))
                 i = int(torch.argmin(cand))
-                if float(kg[i]) < best_cost:
-                    best_cost = float(kg[i])
+                if float(total[i]) < best_cost:
+                    best_cost = float(total[i])
                     best_path = (step, int(par[i]), int(act[i]))
             keep = ~solved & (kg < best_cost)                             # cannot improve otherwise
             child_states.append(kids[keep]); child_g.append(kg[keep])

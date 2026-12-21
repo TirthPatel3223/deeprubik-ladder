@@ -187,11 +187,13 @@ def file_entry(puzzle: GatherPuzzle, title: str | None = None) -> PuzzleEntry:
 
 
 def add_puzzle_arguments(ap: argparse.ArgumentParser) -> None:
-    """``--puzzle NAME`` for a registered puzzle, or ``--tables FILE`` / ``--geometry FILE`` for any other."""
+    """``--puzzle NAME`` for a registered puzzle, or ``--tables FILE`` / ``--geometry FILE`` / ``--engine DIR`` for any other."""
     group = ap.add_mutually_exclusive_group()
     group.add_argument("--puzzle", choices=sorted(PUZZLES), default=None, help="a registered puzzle (default: maltese)")
     group.add_argument("--tables", default=None, help="a puzzle given as gather tables, .npz or .json (core/puzzle_io.py)")
     group.add_argument("--geometry", default=None, help="a puzzle given as a 3D model, puzzle-geometry/1 JSON (core/geometry.py)")
+    group.add_argument("--engine", default=None,
+                       help="a puzzle exported from its app's engine, puzzle-engine/1 folder (core/engine_io.py)")
 
 
 def entry_from_args(args: argparse.Namespace, default: str = "maltese",
@@ -206,4 +208,10 @@ def entry_from_args(args: argparse.Namespace, default: str = "maltese",
         return file_entry(puzzle)
     if getattr(args, "geometry", None):
         return file_entry(load_geometry_puzzle(args.geometry))
+    if getattr(args, "engine", None):
+        from core.engine_io import load_engine
+
+        loaded = load_engine(args.engine)
+        log(f"{args.engine}: {loaded.header['title']}: {loaded.report}")
+        return file_entry(loaded.puzzle, title=loaded.header.get("title"))
     return get_puzzle(getattr(args, "puzzle", None) or default)
