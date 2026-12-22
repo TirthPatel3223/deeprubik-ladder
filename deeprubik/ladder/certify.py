@@ -58,6 +58,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from deeprubik.algebra.exchanges import unseen_subgroup
 from deeprubik.algebra.kinds import find_kinds
 from deeprubik.ladder.reach import ReachGroup, point_layout, table_point_perm
 
@@ -654,6 +655,12 @@ def certify_ladder(ladder, node_budget: int = 200_000, search_budget: int = 20_0
             log("  every feature at its goal means solved: proved on the group (every element of K preserves colours)")
         else:
             problems = ["undecided: the search for K ran out of budget, and the slot-by-slot check fails"] + problems
+    if solved and not k_group.exact:                             # then K is the exchanges of look-alikes, which can be counted
+        images = np.argsort(model.gens, axis=1).astype(np.int32)
+        whole = unseen_subgroup(images, find_kinds(images, model.visible), np.asarray(model.visible, dtype=np.int64))
+        if whole is not None and whole.order % k_group.order == 0:
+            k_group = Subgroup([np.argsort(g) for g in whole.gens], whole.order, 0, k_group.seconds)
+            log(f"  K is the exchanges of look-alikes the group contains: order 2^{math.log2(whole.order):.2f}, exact")
     bound = chain.order // k_group.order
     product = math.prod(c.reached for c in certs) if all(c.reached is not None for c in certs) else None
     cert = LadderCertificate(rungs=certs, group_order=chain.order, colour_subgroup=k_group, visible_bound=bound,

@@ -205,3 +205,33 @@ def test_certificate_knows_that_the_stickers_of_a_piece_stay_together() -> None:
     for i in range(len(ladder.rungs)):                           # but every rung is needed
         rest = SimpleNamespace(rungs=ladder.rungs[:i] + ladder.rungs[i + 1:], structure=structure, model=model)
         assert not goal_means_solved(rest)[0]
+
+
+@pytest.mark.skipif(not (COLLECTION / "gear-5x5.npz").exists(), reason="the collection is not here")
+def test_look_alikes_exchanged_unseen_are_not_forgotten() -> None:
+    """The 5x5x5 gear cube ties its wings to its corners: two wings that look alike, exchanged unseen, leave the corners odd. No
+    macro puts that right, so the two are one rung."""
+    model = build_point_model(open_puzzle("gear-5x5").build())
+    structure, notes = analyse(model), []
+    shared = design_shared(model, structure, log=notes.append)
+    assert not shared.exact and shared.complete
+    assert "rungs 0 and 1 are made one" in notes
+    assert shared.rungs[0].plan.families == ["wing", "corner"]
+    ladder = Ladder(model, structure, shared.specs, mitm_radius=3).build()
+    assert certify_ladder(ladder).verdict == "COMPLETE"
+
+
+def test_cosets_and_elements_with_given_images() -> None:
+    rng = np.random.default_rng(3)
+    gens = np.array([[1, 2, 3, 0, 4, 5], [0, 1, 2, 3, 5, 4]])   # a turn of four, and an exchange of two
+    chain = Chain(gens, base=[0, 4])
+    group = [chain.random_element() for _ in range(60)]
+    keys = set()
+    for _ in range(3000):
+        p = rng.permutation(6)
+        key = chain.coset(p)
+        assert (key == chain.coset(p[group[rng.integers(60)]])).all()
+        keys.add(key.tobytes())
+    assert len(keys) == 720 // chain.order
+    assert (chain.with_images([2, 5]) == [2, 3, 0, 1, 5, 4]).all()
+    assert chain.with_images([4]) is None

@@ -167,6 +167,26 @@ class Chain:
         keep = [g for g, lev in zip(self.gens, self.level) if lev >= points]
         return np.asarray(keep, dtype=np.int32).reshape(-1, self.n)
 
+    def with_images(self, images: Sequence[int]) -> np.ndarray | None:
+        """An element that takes the first base points to ``images``, or None if there is none."""
+        out = np.arange(self.n, dtype=np.int32)
+        want = np.asarray(images, dtype=np.int32).copy()
+        for j in range(len(want)):
+            k = self.where[j, want[j]]
+            if k < 0:
+                return None
+            step = self.trans[j][k]
+            out, want = out[step], np.argsort(step).astype(np.int32)[want]
+        return out
+
+    def coset(self, p: np.ndarray) -> np.ndarray:
+        """The same element of p G for every p in it."""
+        p = np.asarray(p, dtype=np.int32)
+        for j, b in enumerate(self.full_base):
+            t = self.trans[j]
+            p = p[t[int(np.argmin(p[t[:, b]]))]]
+        return p
+
     def random_element(self, start: int = 0) -> np.ndarray:
         """Uniform in the stabiliser of the first ``start`` base points."""
         p = np.arange(self.n, dtype=np.int32)

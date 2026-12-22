@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from deeprubik.algebra.exchanges import exchanges, find_units
 from deeprubik.algebra.kinds import Kind, find_kinds, tied
 from deeprubik.algebra.parity import Classes, Lattice
 from deeprubik.algebra.perm_model import PointModel
@@ -123,6 +124,8 @@ class _Designer:
         self.steps: list[tuple[np.ndarray, np.ndarray]] = []     # the places of every rung made, and what it looks at
         self.starts: list[dict[int, list[int]]] = []             # ``done`` as it was before every rung
         self.pending: list[tuple[int, int, Chain, np.ndarray]] = []     # parities that are put right early (see ``settle``)
+        self._units: list[dict[int, np.ndarray]] | None = None
+        self.fetching = False                                    # may ``check`` search for elements that no macro does?
         self.done: dict[int, list[int]] = {}                     # kind -> slots whose pieces are home
         self.kept = np.arange(1, len(self.pool))                 # elements that keep the solved pieces looking solved
         self.weights = np.random.default_rng(5).integers(1, 2**63, size=(model.n, int(self.look.max()) + 2), dtype=np.uint64)
@@ -159,7 +162,7 @@ class _Designer:
         return out
 
     # -- a rung ------------------------------------------------------------------------------------------------------
-    def rung(self, i: int, plan: RungPlan) -> SharedRung:
+    def rung(self, i: int, plan: RungPlan, mergeable: bool = False) -> SharedRung:
         cfg, pool = self.cfg, self.pool
         target: dict[int, list[int]] = {}
         for part in plan.parts:
@@ -189,7 +192,8 @@ class _Designer:
                 if trial is not None and trial[2]:
                     got = min(got, trial, key=lambda g: self.score(plan, g, reps, starts, seen))
         for effort in range(6):
-            if got is not None:
+            self.fetching = effort > 1 and not mergeable
+            if got is not None or (effort > 1 and mergeable and not self.exact):
                 break
             rows = self.candidates(effort, need)
             wrong = self.wrong(rows, reps, starts, seen)
@@ -537,8 +541,8 @@ class _Designer:
         return np.argsort(at[self.pool.tables[rows][:, points]], axis=1).astype(np.int32)
 
     def covers(self, rows: np.ndarray, points: np.ndarray) -> tuple[bool, str]:
-        """For a puzzle outside the theory: do the actions A reach whatever the elements do that hold every earlier piece in
-        place? They do when those elements lie in the group of A and the invisible exchanges Y of look-alikes, and A is normal
+        """For a puzzle outside the theory: do the actions A reach whatever the elements do that leave every earlier piece looking
+        solved? They do when those elements lie in the group of A and the invisible exchanges Y of look-alikes, and A is normal
         in it, so that it is the product A Y."""
         at = np.full(self.model.n, -1, dtype=np.int64)
         at[points] = np.arange(len(points))
@@ -549,6 +553,10 @@ class _Designer:
         base = np.sort(np.r_[base, self.points({k: self.done[k] for k in held})]).astype(int)
         free = Chain(self.images, base=base.tolist()).stabiliser_generators(len(base)) if len(base) else self.images
         free = np.unique(at[free[:, points]], axis=0).astype(np.int32)
+        hidden = self.hidden_exchanges(points)
+        if hidden is None:
+            return False, "earlier look-alikes: cannot be decided this way"
+        free = np.concatenate([free, hidden]).astype(np.int32)
         both = Chain(np.concatenate([acts, unseen])) if len(unseen) else Chain(acts)
         own, normal = Chain(acts), True
         if members(own, free).all():
@@ -562,30 +570,110 @@ class _Designer:
         return False, f"{int((~inside).sum())} of {len(free)} generators of what is left are outside" if not inside.all() else \
             "not normal: cannot be decided this way"
 
-    def exchanges(self, points: np.ndarray) -> np.ndarray:
-        """What can be done on the rung's open places without anybody seeing it, as permutations of ``points`` (image form)."""
+    def fetch(self, rows: np.ndarray, points: np.ndarray, tries: int = 2000, seconds: float = 40.0) -> int | None:
+        """An element that does to the rung's places what the actions ``rows`` cannot, and leaves the earlier pieces looking
+        solved: one that does it, and then the earlier pieces put back by elements that do not undo it."""
+        pool, own = self.pool, Chain(self.restricted(rows, points))
+        calm = np.concatenate([members(own, self.restricted(c, points))
+                               for c in np.array_split(np.arange(len(pool)), 1 + len(pool) // 50_000)])
+        odd = np.flatnonzero(~calm)
+        odd = odd[np.argsort(pool.cost[odd] + self.repair(odd), kind="stable")]
+        odd = self.mendable(odd, np.flatnonzero(calm))
+        few = np.argsort(self.repair(odd), kind="stable")
+        turns = np.stack([np.arange(len(odd)), few], axis=1).ravel()          # the cheap ones, and those that disturb little
+        odd = odd[turns[np.sort(np.unique(turns, return_index=True)[1])]]
+        found, start = None, time.time()
+        for r in odd[:tries]:
+            if time.time() - start > seconds:
+                break
+            fixed = self.put_back(int(r), calm)
+            if fixed is None or not len(self.keeping(np.array([fixed]))) or \
+                    members(own, self.restricted(np.array([fixed]), points))[0]:
+                continue
+            if found is None or pool.cost[fixed] < pool.cost[found]:
+                found = fixed
+        return found
+
+    def mendable(self, rows: np.ndarray, calm: np.ndarray, most: int = 4096) -> np.ndarray:
+        """Those of ``rows`` after which the elements ``calm`` can make the earlier pieces look solved again."""
+        pool = self.pool
+        whole = {k: s for k, s in self.done.items() if len(s) == self.kinds[k].n}
+        if len(whole) < len(self.done) or not whole:
+            return rows
+        before = self.points(whole)
+        a = len(before)
+        cheap = calm[np.argsort(pool.cost[calm], kind="stable")]
+        group = Chain(self.restricted(cheap[:300], before))
+        for part in np.array_split(cheap, 1 + len(cheap) // 50_000):          # until they make all that the calm ones make
+            while len(out := part[~members(group, self.restricted(part, before))]):
+                group = Chain(np.concatenate([np.asarray(group.gens), self.restricted(out[:20], before)]))
+        unseen = self.exchanges(before, whole)
+        todo = [group.coset(np.arange(a))]
+        fine = {todo[0].tobytes()}
+        while todo and len(fine) < most:
+            e = todo.pop()
+            for swap in unseen:
+                new = group.coset(swap[e])
+                if new.tobytes() not in fine:
+                    fine.add(new.tobytes())
+                    todo.append(new)
+        if todo:
+            return rows
+        out = []
+        for part in np.array_split(rows, 1 + len(rows) // 2000):
+            back = np.argsort(self.restricted(part, before), axis=1)
+            out += [r for r, b in zip(part.tolist(), back, strict=True) if group.coset(b).tobytes() in fine]
+            if len(out) >= 200:
+                break
+        return np.asarray(out, dtype=np.int64)
+
+    def hidden_exchanges(self, points: np.ndarray, most: int = 4096) -> np.ndarray | None:
+        """What the rung's places (``points``) undergo when earlier pieces that look alike are exchanged, or turned, unseen: one
+        element for every way to do that, but for those that can be done without the rung's places. None: not known."""
+        partial = {k: s for k, s in self.done.items() if k in self.target or len(s) < self.kinds[k].n}
+        if any(self.kinds[k].alike > 1 or self.kinds[k].visible_turns < self.kinds[k].t for k in partial):
+            return None
+        whole = {k: s for k, s in self.done.items() if k not in partial}
+        before = self.points(whole)
+        unseen = self.exchanges(before, whole) if len(before) else np.empty((0, 0), dtype=np.int32)
+        if not len(unseen):
+            return np.empty((0, len(points)), dtype=np.int32)
+        held = self.points(partial)
+        group = Chain(self.images, base=held.tolist()).stabiliser_generators(len(held)) if len(held) else self.images
+        both = np.r_[before, points]
         at = np.full(self.model.n, -1, dtype=np.int64)
-        at[points] = np.arange(len(points))
-        out, look = [], self.look
-        for k, slots in self.open.items():
-            kind, seen = self.kinds[k], {}
-            for i in slots:
-                a = kind.slots[i]
-                for w in kind.turns[1:]:
-                    if (look[a] == look[a[w]]).all():
-                        g = np.arange(len(points))
-                        g[at[a]] = at[a[w]]
-                        out.append(g)
-                for b in seen.values():
-                    w = next((w for w in kind.turns if (look[a] == look[b[w]]).all()), None)
-                    if w is not None:
-                        g = np.arange(len(points))
-                        g[at[a]], g[at[b[w]]] = at[b[w]], at[a]
-                        out.append(g)
-                        break
-                else:
-                    seen[i] = a
-        return np.asarray(out, dtype=np.int32).reshape(-1, len(points))
+        at[both] = np.arange(len(both))
+        group = at[group[:, both]].astype(np.int32)
+        a = len(before)
+        alone = Chain(group, base=range(a, len(both))).stabiliser_generators(len(points))[:, :a]
+        alone, lift = Chain(alone.reshape(-1, a)), Chain(group, base=range(a))
+        first = alone.coset(np.arange(a))
+        seen, todo, out = {first.tobytes()}, [first], []
+        while todo:
+            e = todo.pop()
+            for swap in unseen:
+                new = alone.coset(swap[e])
+                if new.tobytes() in seen:
+                    continue
+                if len(seen) >= most:
+                    return None
+                seen.add(new.tobytes())
+                todo.append(new)
+                g = lift.with_images(new)
+                if g is not None:
+                    out.append(g[a:] - a)
+        return np.unique(np.asarray(out, dtype=np.int32).reshape(-1, len(points)), axis=0)
+
+    def exchanges(self, points: np.ndarray, places: dict[int, list[int]] | None = None) -> np.ndarray:
+        """What can be done on the rung's open places (or ``places``) without anybody seeing it, as permutations of ``points``
+        (image form)."""
+        return exchanges(self.kinds, self.units(), self.look, points, self.open if places is None else places)
+
+    def units(self) -> list[dict[int, np.ndarray]]:
+        """Kinds whose pieces always move together."""
+        if self._units is None:
+            self._units = find_units(self.kinds, self.images)
+        return self._units
 
     def check(self, rows: np.ndarray, need: "Need", table: bool, more: np.ndarray | None = None):
         """Grow ``rows`` with elements of ``more`` until they generate the core and, with bridge words, all classes that are
@@ -632,6 +720,13 @@ class _Designer:
             more = more[~np.isin(more, rows)]
         if not self.exact:
             fine, text = self.covers(np.asarray(rows), points)
+            for _ in range(3):
+                r = None if fine or not self.done or not full or not self.fetching else self.fetch(np.asarray(rows), points)
+                if r is None:
+                    break
+                rows.append(r)
+                have = math.log2(Chain(self.restricted(np.asarray(rows), points)).order)
+                fine, text = self.covers(np.asarray(rows), points)
             return np.asarray(rows), [], full and fine, f"2^{have:.1f} on the rung's places; {text}"
         if not full:
             return np.asarray(rows), [], False, f"2^{have:.2f} of 2^{want:.2f} on the rung's places"
@@ -753,30 +848,38 @@ class _Designer:
 
     def put_back(self, row: int, calm: np.ndarray, beam: int = 24, most: int = 3000) -> int | None:
         """The element followed by macros that bring the pieces done so far back, kind by kind in the ladder's order: a macro may
-        disturb the kinds that are put back after its own. ``calm``: which elements may be used."""
-        pool, order = self.pool, list(self.done)
-        for i, k in enumerate(order):
-            p = self.kinds[k].slots[self.done[k]]                # (m, s)
+        disturb the kinds that are put back after its own. Kinds that always move together are put back together. ``calm``: which
+        elements may be used."""
+        pool, order = self.pool, []
+        for k in self.done:
+            unit = next(u for u in self.units() if k in u)
+            order += [[j for j in unit if j in self.done]] if not any(k in o for o in order) else []
+        for i, group in enumerate(order):
+            k, unit = group[0], next(u for u in self.units() if group[0] in u)
+            places = [q for q in range(self.kinds[k].n) if all(int(unit[j][q]) in self.done[j] for j in group)]
+            p = np.concatenate([self.kinds[j].slots[unit[j][places]] for j in group], axis=1)         # (m, s)
+            later = [j for o in order[i + 1:] for j in o]
             if (self.look[pool.tables[row][p]] == self.look[p]).all():
                 continue
-            earlier = sum(1 << j for j in order[:i])
-            macros = np.flatnonzero(calm & ((pool.mask[:len(calm)] & earlier) == 0) & ((pool.mask[:len(calm)] >> k) & 1 == 1))
+            earlier, mine = sum(1 << j for o in order[:i] for j in o), sum(1 << j for j in group)
+            macros = np.flatnonzero(calm & ((pool.mask[:len(calm)] & earlier) == 0) & ((pool.mask[:len(calm)] & mine) != 0))
             if not len(macros):
                 return None
             macros = macros[np.argsort(pool.cost[macros], kind="stable")][:100_000]
-            price = pool.cost[macros] + self.repair(macros, order[i + 1:])
+            price = pool.cost[macros] + self.repair(macros, later)
             best = np.argsort(price, kind="stable")
             # the cheapest of those that do the same to it
-            _, first = np.unique(pool.places[macros[best], k], return_index=True)
+            _, first = np.unique(pool.places[macros[best]][:, group], axis=0, return_index=True)
             best = best[np.sort(first)]
             light = best[np.argsort(price[best] + self.price[k] * self.places_moved(macros[best], k), kind="stable")][:most]
             best = np.union1d(best[:most], light)                # the cheapest, and the cheapest of those that move few places
             macros, price = macros[best], price[best]
-            own = self.own.get(k, np.empty(0, dtype=np.int64))   # and the rung's own, which are known to be enough
+            # and the rung's own, which are known to be enough
+            own = np.unique(np.concatenate([self.own.get(j, np.empty(0, dtype=np.int64)) for j in group]))
             own = own[(own < len(calm))]
             own = np.setdiff1d(own[calm[own]], macros)
-            macros, price = np.r_[macros, own], np.r_[price, pool.cost[own] + self.repair(own, order[i + 1:])]
-            points = self.kinds[k].points
+            macros, price = np.r_[macros, own], np.r_[price, pool.cost[own] + self.repair(own, later)]
+            points = np.sort(np.concatenate([self.kinds[j].points for j in group]))
             at = np.full(self.model.n, -1)
             at[points] = np.arange(len(points))
             q, look = at[p], self.look[points]
@@ -1009,17 +1112,21 @@ def best_shared(model: PointModel, structure: Structure, normals: np.ndarray | N
 
 def design_shared(model: PointModel, structure: Structure, normals: np.ndarray | None = None, cfg: SharedConfig | None = None,
                   log: Callable[[str], None] | None = None, order: str = "dear",
-                  template: Sequence[str] = TEMPLATE, seen: set | None = None, longest: float = math.inf) -> SharedLadder | None:
+                  template: Sequence[str] = TEMPLATE, seen: set | None = None, longest: float = math.inf,
+                  plans: list[RungPlan] | None = None) -> SharedLadder | None:
     """The template's ladder for one puzzle. ``normals`` say which way every sticker's place faces (None: colours stand in).
     ``order`` of the kinds within a family: those that are dear to move alone first ("dear"), last ("cheap"), or as found. None:
-    ``seen`` already has these rungs, or their solutions are longer than ``longest``."""
+    ``seen`` already has these rungs, or their solutions are longer than ``longest``. ``plans``: these rungs, not the template's.
+
+    A rung whose macros cannot do all that is left to do (a parity that the rung before settles, on puzzles that tie different
+    pieces together) is solved with the rung before, if the two are not too big for one."""
     cfg, log = cfg or SharedConfig(), log or (lambda text: None)
     d = _Designer(model, structure, normals, cfg, log)
     alone = [float(d.pool.cost[d.pure[k.index][0]]) if len(d.pure.get(k.index, [])) else 1e6 for k in d.kinds]
     alone = {"dear": alone, "cheap": [-x for x in alone], "found": [-k.index for k in d.kinds],
              "back": [k.index for k in d.kinds]}[order]
-    plans = plan_rungs(d.kinds, d.look, d.names, d.together, cfg.first_bits, cfg.macro_bits, template, alone, cfg.table_bits,
-                       cfg.kind_bits)
+    plans = plans or plan_rungs(d.kinds, d.look, d.names, d.together, cfg.first_bits, cfg.macro_bits, template, alone,
+                                cfg.table_bits, cfg.kind_bits)
     plan_key = tuple(tuple(sorted((p.kind, tuple(sorted(p.slots))) for p in plan.parts)) for plan in plans)
     if seen is not None:                                         # tried already?
         if plan_key in seen:
@@ -1028,7 +1135,9 @@ def design_shared(model: PointModel, structure: Structure, normals: np.ndarray |
     log(f"{len(d.kinds)} kinds of piece, {len(plans)} rungs; the group is {'' if d.exact else 'NOT '}all cores and their classes")
     out = SharedLadder([], d.kinds, d.names, d.exact, order)
     for i, plan in enumerate(plans):
-        r = d.rung(i, plan)
+        size = (plans[i - 1].bits if i else math.inf) + plan.bits
+        mergeable = size <= (cfg.macro_bits if i > 1 else cfg.first_bits)
+        r = d.rung(i, plan, mergeable)
         out.rungs.append(r)
         d.settle(i, out.rungs)
         log(f"rung {i} {plan.family:8s} {'+'.join(map(str, sorted({p.kind for p in plan.parts})))[:12]:5s} "
@@ -1036,6 +1145,12 @@ def design_shared(model: PointModel, structure: Structure, normals: np.ndarray |
             f"{r.support:4.1f} places, about {r.moves:4.0f} moves, mixed in {r.mixing}, "
             f"{len(r.spec.bridge_words or [])} bridges, parity {r.parity:.0f}; "
             f"{'complete' if r.complete else 'GAP'}: {r.proof}")
+        if not r.complete and mergeable:
+            log(f"rungs {i - 1} and {i} are made one")
+            last = plans[i - 1]
+            family = "/".join(dict.fromkeys(last.families + plan.families))
+            both = [*plans[:i - 1], RungPlan(family, last.parts + plan.parts), *plans[i + 1:]]
+            return design_shared(model, structure, normals, cfg, log, order, template, seen, longest, both)
         if out.moves > longest:
             log(f"order {order}: longer than the best already")
             return None
