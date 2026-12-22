@@ -12,6 +12,7 @@ dependencies = [
     "numpy>=2.0",
     "sympy>=1.14",
     "psutil>=5.9",
+    "numba>=0.60",                                 # group orders and the search for macros
     # torch is needed too: install the CUDA build for your driver (Colab has it already)
 ]
 

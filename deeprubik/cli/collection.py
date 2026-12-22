@@ -26,9 +26,9 @@ REPORT_FILE = "shared.json"
 
 
 class Collect(Command):
-    """Bring every puzzle of Cube_Modeling, and of the corpus, to one form: the states of its solved shape as a permutation puzzle,
-    with the place and direction of every sticker. A puzzle that changes shape gets its loops for moves, words that leave the solved
-    shape and come back. Kept in data/collection, one file per puzzle.
+    """Bring every puzzle of Cube_Modeling, and of the corpus, to one form: the states of its solved shape as a permutation
+    puzzle, with the place and direction of every sticker. A puzzle that changes shape gets its loops for moves, words that
+    leave the solved shape and come back. Kept in data/collection, one file per puzzle.
 
         python -m deeprubik collect
         python -m deeprubik collect 4x4-mixup kilominx --redo
@@ -63,7 +63,8 @@ class Shared(Command):
 
     def arguments(self, ap: argparse.ArgumentParser) -> None:
         ap.add_argument("names", nargs="*", help="puzzles of the collection (default: all but the corpus)")
-        ap.add_argument("--orders", nargs="*", default=list(ORDERS), choices=ORDERS, help="orders of the kinds within a family to try")
+        ap.add_argument("--orders", nargs="*", default=list(ORDERS), choices=ORDERS,
+                        help="orders of the kinds within a family to try")
         ap.add_argument("--out", default=str(DATA / "auto"), help="the folder of the puzzles' folders")
         ap.add_argument("--redo", action="store_true", help="also those that are done")
         ap.add_argument("--report", metavar="FILE", help="design nothing: write which rungs the puzzles designed so far share")
@@ -109,7 +110,8 @@ class Shared(Command):
         entry = open_puzzle(name)
         model = build_point_model(entry.build())
         (folder / "design.log").unlink(missing_ok=True)                # the log of an earlier design would only mislead
-        ladder = best_shared(model, analyse(model), sticker_normals(entry, model), log=tee(folder / "design.log", lambda _m: None),
+        ladder = best_shared(model, analyse(model), sticker_normals(entry, model),
+                             log=tee(folder / "design.log", lambda _m: None),
                              orders=orders)
         LadderDesign(ladder.specs, 7, "shared", entry.name, puzzle_fingerprint(model.puzzle)).write(folder / DESIGN_FILE)
         entry.write_source(folder)

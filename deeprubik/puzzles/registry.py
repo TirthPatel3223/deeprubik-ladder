@@ -256,13 +256,14 @@ def source_kind(path: Path) -> str:
 
 
 def open_puzzle(text: str, kind: str | None = None, log: Callable[[str], None] | None = None) -> PuzzleEntry:
-    """A puzzle by its registered name, by its name in the corpus (``pg_3x3x3``) or in the collection (``4x4-mixup``: the states of
-    its solved shape), or from a file or folder of one of the kinds in ``SOURCES``, which is looked for in the current folder and
-    then in the project's."""
+    """A puzzle by its registered name, by its name in the corpus (``pg_3x3x3``) or in the collection (``4x4-mixup``: the states
+    of its solved shape), or from a file or folder of one of the kinds in ``SOURCES``, which is looked for in the current folder
+    and then in the project's."""
     log = log or (lambda _m: None)
     if text in PUZZLES and kind in (None, "puzzle"):
         return PUZZLES[text]
-    path = next((p for p in (Path(text), ROOT / text, CORPUS / "pg" / f"{text}.json", COLLECTION / f"{text}.npz") if p.exists()), None)
+    path = next((p for p in (Path(text), ROOT / text, CORPUS / "pg" / f"{text}.json", COLLECTION / f"{text}.npz") if p.exists()),
+                None)
     if path is None:
         raise KeyError(f"no puzzle {text!r}: it is neither a registered one ({', '.join(PUZZLES)}), nor one of the corpus or the "
                        "collection, nor a file")

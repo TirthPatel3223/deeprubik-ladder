@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 
 import numpy as np
 from numba import njit, prange
@@ -47,9 +46,9 @@ def _moved(table, rows, moves, gens):
 
 
 class WordBall:
-    """The ``limit`` cheapest distinct elements, each with a cheapest word. When the moves have very different costs (the loops of a
-    puzzle that changes shape cost 3 to 30 turns), half of the room goes to the words of the fewest moves instead: the loops are
-    often the only words that move few pieces, and by cost alone they would hardly be in it."""
+    """The ``limit`` cheapest distinct elements, each with a cheapest word. When the moves have very different costs (the loops
+    of a puzzle that changes shape cost 3 to 30 turns), half of the room goes to the words of the fewest moves instead: the
+    loops are often the only words that move few pieces, and by cost alone they would hardly be in it."""
 
     def __init__(self, gens: np.ndarray, cost: np.ndarray, inverse: np.ndarray, limit: int = 300_000, seed: int = 7) -> None:
         cost = np.asarray(cost, dtype=np.int64)
@@ -117,7 +116,8 @@ class WordBall:
             if cut:
                 first = np.sort(np.random.default_rng(c).choice(first, limit - total, replace=False))
             blocks.append(_moved(table, p[first], mv[first], self.gens))
-            parent.append(p[first].astype(np.int64)), move.append(mv[first].astype(np.int64)), costs.append(np.full(len(first), c))
+            parent.append(p[first].astype(np.int64)), move.append(mv[first].astype(np.int64))
+            costs.append(np.full(len(first), c))
             seen = np.union1d(seen, h[first])
             by_cost[c] = (total, total + len(first))
             total += len(first)
@@ -212,9 +212,9 @@ def _kind_hashes(tables, points, visible, weights, looks, places, mask, spoils, 
 
 
 class Pool:
-    """Elements with their cheapest known words, kept as recipes: a ball word, or an operation on two earlier elements. ``mask`` is
-    the set of kinds an element moves and ``spoils`` the set that looks wrong after it (a bit per kind); ``looks`` and ``places``
-    are the hashes per kind that ``agree`` adds up."""
+    """Elements with their cheapest known words, kept as recipes: a ball word, or an operation on two earlier elements. ``mask``
+    is the set of kinds an element moves and ``spoils`` the set that looks wrong after it (a bit per kind); ``looks`` and
+    ``places`` are the hashes per kind that ``agree`` adds up."""
 
     WORD, DIVIDE, COMMUTE, CONJUGATE, REPEAT, FOLLOW, GIVEN = range(7)
     # a | a b^-1 | a b a^-1 b^-1 | b a b^-1 | a, b times | a b | the word number a of ``given``
@@ -289,9 +289,9 @@ class Pool:
     # -- making more -------------------------------------------------------------------------------------------------
     def commute(self, us: np.ndarray, vs: np.ndarray, max_common: int = 2, per_word: int = 24, per_mask: int = 3000,
                 max_masks: int = 400) -> np.ndarray:
-        """Commutators of the elements ``us`` with ``vs`` that share very few places. A commutator moves only pieces of the kinds that
-        the shared places belong to, and one shared place gives a cycle of three pieces. The cheapest ``per_mask`` for every set
-        of kinds are kept."""
+        """Commutators of the elements ``us`` with ``vs`` that share very few places. A commutator moves only pieces of the
+        kinds that the shared places belong to, and one shared place gives a cycle of three pieces. The cheapest ``per_mask``
+        for every set of kinds are kept."""
         reps, w = self.reps, (len(self.reps) + 63) // 64
         kind_words = np.zeros((len(self.kinds), w), dtype=np.uint64)
         for i, r in enumerate(reps):
@@ -337,8 +337,8 @@ class Pool:
 
     def spread(self, row: int, moves: np.ndarray, allowed: np.ndarray, most: int = 3000, seen_most: int = 80_000) -> np.ndarray:
         """The conjugates ``g m g^-1`` of one macro with the cheapest set-up ``g`` for each, ``most`` of those that ``allowed``
-        permits (n x n: may the sticker of place q be at place p?). ``conjugate`` tries the words of the ball, few of which move the
-        macro's few places on a large puzzle; this is a shortest-path search over where those places are."""
+        permits (n x n: may the sticker of place q be at place p?). ``conjugate`` tries the words of the ball, few of which move
+        the macro's few places on a large puzzle; this is a shortest-path search over where those places are."""
         n, t = self.ball.n, self.tables[row].astype(np.int64)
         to = np.flatnonzero(t != np.arange(n))
         first = np.stack([to, t[to]])                            # the sticker of place [1] ends at place [0]
@@ -384,7 +384,8 @@ class Pool:
             return np.empty(0, dtype=np.int64)
         where, up, via, dist = np.concatenate(states), np.concatenate(parent), np.concatenate(by), np.concatenate(cost)
         good = np.asarray(good)                                  # in the order of their cost
-        if len(good) > most:                                     # the cheapest are all close to the macro itself: half of the room
+        # the cheapest are all close to the macro itself: half of the room
+        if len(good) > most:
             pair = (where[good, 0].astype(np.int64) * n + where[good, 1]).ravel()      # goes to the cheapest for every way a
             order = np.argsort(pair, kind="stable")                                    # sticker can go from place to place
             first, size = _runs(pair[order])
@@ -428,7 +429,8 @@ class Pool:
         t = np.take_along_axis(self.tables[a], inverse_rows(self.tables[b]).astype(np.int64), axis=1)
         return self.add(self.DIVIDE, a, b, cost, t)
 
-    def isolate(self, kind: int, against: int | None = None, rounds: int = 4, per_mask: int = 6, max_new: int = 20_000) -> np.ndarray:
+    def isolate(self, kind: int, against: int | None = None, rounds: int = 4, per_mask: int = 6,
+                max_new: int = 20_000) -> np.ndarray:
         """Elements that move a kind and none of the kinds in the bit set ``against`` (all others when None), from commutators of
         elements that have only few of those in common: a commutator moves no kind that one of its two parts leaves in place."""
         bit = 1 << kind
@@ -463,8 +465,8 @@ class Pool:
         return int(rows[0]) if len(rows) else int(np.flatnonzero(self.key == self.ball.hash(t)[0])[-1])
 
     def compact(self, keep: np.ndarray) -> np.ndarray:
-        """Forget every element but the ball's words and ``keep``, whose words are written out. Returns the new row of every old one
-        (-1: forgotten)."""
+        """Forget every element but the ball's words and ``keep``, whose words are written out. Returns the new row of every old
+        one (-1: forgotten)."""
         ball = len(self.ball)
         keep = np.unique(np.asarray(keep, dtype=np.int64))
         keep = keep[keep >= ball]
@@ -482,7 +484,8 @@ class Pool:
         """Elements whose words were found elsewhere."""
         a = np.arange(len(self.given), len(self.given) + len(words))
         self.given += [tuple(int(m) for m in w) for w in words]
-        return self.add(self.GIVEN, a, np.full(len(words), -1), np.asarray(cost, dtype=np.int64), np.asarray(tables, dtype=np.int16))
+        return self.add(self.GIVEN, a, np.full(len(words), -1), np.asarray(cost, dtype=np.int64),
+                        np.asarray(tables, dtype=np.int16))
 
     def repeat(self, rows: np.ndarray, points: np.ndarray, most: int = 60, keep: int = 4000) -> np.ndarray:
         """Each element repeated until every sticker of ``points`` is home again, where that leaves something else moved."""
@@ -498,7 +501,8 @@ class Pool:
                 break
         a, times = np.concatenate([f[0] for f in found]), np.concatenate([f[1] for f in found])
         order = np.argsort(self.cost[a] * times, kind="stable")[:keep]
-        return self.add(self.REPEAT, a[order], times[order], (self.cost[a] * times)[order], np.concatenate([f[2] for f in found])[order])
+        return self.add(self.REPEAT, a[order], times[order], (self.cost[a] * times)[order],
+                        np.concatenate([f[2] for f in found])[order])
 
     # -- reading it --------------------------------------------------------------------------------------------------
     def wrong(self, rows: np.ndarray, kind: int) -> np.ndarray:
@@ -570,12 +574,13 @@ def _shorter(word: tuple[int, ...], inverse: Sequence[int]) -> tuple[int, ...]:
 
 def stabiliser_words(pool: Pool, base: Sequence[int], free: np.ndarray, moves: np.ndarray, enough: Callable[[np.ndarray], bool],
                      want: int = 400, seconds: float = 40.0, seed: int = 0) -> np.ndarray:
-    """Elements that hold every place of ``base``, with words, and move something of ``free``: Schreier's generators, by Minkwitz's
-    method. For every base place and every place its sticker can get to, the cheapest known element that takes it there and holds the
-    base places before is kept; an element followed by the inverses of these holds the whole base. Every element of the stabiliser is
-    a product of such remainders. Words would double from place to place, so they are given up beyond a limit, which rises only while
-    too little is found, and the known elements are combined again and again to find cheaper ones. ``enough`` tells whether elements
-    (image form) generate all there is. Returns the pool rows. It takes ``seconds``, or up to five times as long while something is missing."""
+    """Elements that hold every place of ``base``, with words, and move something of ``free``: Schreier's generators, by
+    Minkwitz's method. For every base place and every place its sticker can get to, the cheapest known element that takes it
+    there and holds the base places before is kept; an element followed by the inverses of these holds the whole base. Every
+    element of the stabiliser is a product of such remainders. Words would double from place to place, so they are given up
+    beyond a limit, which rises only while too little is found, and the known elements are combined again and again to find
+    cheaper ones. ``enough`` tells whether elements (image form) generate all there is. Returns the pool rows. It takes
+    ``seconds``, or up to five times as long while something is missing."""
     ball, price = pool.ball, [int(c) for c in pool.ball.move_cost]
     inverse = [int(ball.back((m,))[0]) for m in range(len(price))]
     rng = np.random.default_rng(seed)

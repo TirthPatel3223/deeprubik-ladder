@@ -1,13 +1,13 @@
 """Which rungs of the shared ladders are the same task on different puzzles.
 
-Two learned rungs are of the same type when the same family of pieces is placed, the pieces are of the same kinds (how many, with
-how many stickers, on how many faces, how many turns, how many look alike) and there are equally many ways they can stand. The macros
-differ from puzzle to puzzle, and so do the places; what is to be put where is the same. ``python -m deeprubik shared --report FILE``
-writes the tables of docs/shared_ladders_catalogue.md from the reports of the designs."""
+Two learned rungs are of the same type when the same family of pieces is placed, the pieces are of the same kinds (how many,
+with how many stickers, on how many faces, how many turns, how many look alike) and there are equally many ways they can stand.
+The macros differ from puzzle to puzzle, and so do the places; what is to be put where is the same. ``python -m deeprubik shared
+--report FILE`` writes the tables of docs/shared_ladders_catalogue.md from the reports of the designs."""
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from typing import Iterable
+from collections.abc import Iterable
 
 
 def rung_type(row: dict, rung: dict) -> tuple:
@@ -42,12 +42,13 @@ def catalogue(rows: list[dict]) -> str:
            f"- {len(rows)} puzzles, {sum(r['complete'] for r in rows)} with a ladder that is proven complete; "
            f"{sum(len(r['rungs']) for r in rows)} rungs, {len(learned)} of them learned, the others exact tables.",
            f"- Rungs per puzzle: {', '.join(f'{n} on {c}' for n, c in sorted(counts.items()))}.",
-           f"- The learned rungs are of {len(puzzles)} types. {len(shared)} of the {len(learned)} are of a type that another puzzle "
-           f"has too; {len(whole)} of the {len(need)} puzzles that need a network have only such rungs.", "",
+           f"- The learned rungs are of {len(puzzles)} types. {len(shared)} of the {len(learned)} are of a type that "
+           f"another puzzle has too; {len(whole)} of the {len(need)} puzzles that need a network have only such rungs.", "",
            "## Families", ""]
     out += _table(("Family", "Puzzles", "Rungs", "Learned", "Types", "Bits of the learned", "Mixed in"),
                   ((f, len({r["puzzle"] for r, _ in v}), len(v), len(use := [(r, g) for r, g in v if g["mode"] == "learned"]),
-                    len({rung_type(r, g) for r, g in use}), _range(g["bits"] for _, g in use), _range(g.get("mixing") for _, g in use))
+                    len({rung_type(r, g) for r, g in use}), _range(g["bits"] for _, g in use),
+                    _range(g.get("mixing") for _, g in use))
                    for f, v in sorted(by_family.items(), key=lambda x: -len(x[1]))))
     out += ["## Learned rungs that puzzles share", ""]
     out += _table(("Family", "Pieces", "Bits", "Puzzles", "Which"),

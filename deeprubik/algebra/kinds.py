@@ -164,7 +164,7 @@ def find_kinds(perms: np.ndarray, visible: np.ndarray, normals: np.ndarray | Non
         fixed.append(np.flatnonzero(keep))
     kinds: list[Kind] = []
     done: set[int] = set()
-    for o, p in enumerate(reps):
+    for o in range(len(reps)):
         if o in done:
             continue
         mates = []
@@ -199,7 +199,8 @@ def find_kinds(perms: np.ndarray, visible: np.ndarray, normals: np.ndarray | Non
         kind = Kind(len(kinds), slots_a, ways, max(looks.values()), len(looks))
         kind.orbits = [np.sort(np.asarray(list(trans[int(k)]))) for k in dict.fromkeys(orbit_of[mates].tolist())]
         kind._visible = distinct
-        kind._log2_hidden = sum(math.log2(math.factorial(c)) for c in looks.values()) + len(slots_a) * math.log2(len(ways) / distinct)
+        exchanges = sum(math.log2(math.factorial(c)) for c in looks.values())
+        kind._log2_hidden = exchanges + len(slots_a) * math.log2(len(ways) / distinct)
         if normals is not None:
             kind.faces = len({tuple(np.round(normals[q], 2) + 0.0) for q in slots_a[home]})
         kind.group, _ = slot_group(_slot_actions(slots_a, perms, n))

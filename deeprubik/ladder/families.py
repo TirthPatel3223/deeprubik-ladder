@@ -12,10 +12,9 @@ A kind's family says how its pieces look and move, not which puzzle they are on:
     gear      one face, every piece different, and it turns
     corner+   three faces or more, and the piece can turn            3x3x3 corners
 
-``TEMPLATE`` is the order. It was chosen over all puzzles at once: every order of the families was priced on 151 puzzles from the
-real cost of macros that keep the earlier families solved (docs/shared_ladders.md). A puzzle without a family skips it, so two puzzles
-that both have wings solve them at the same point, with the same pieces already in place around them.
-"""
+``TEMPLATE`` is the order. It was chosen over all puzzles at once: every order of the families was priced on 151 puzzles from
+the real cost of macros that keep the earlier families solved (docs/shared_ladders.md). A puzzle without a family skips it, so
+two puzzles that both have wings solve them at the same point, with the same pieces already in place around them."""
 from __future__ import annotations
 
 import functools
@@ -31,7 +30,8 @@ TEMPLATE = ("spin", "face", "block", "edge+", "wing", "corner", "centre", "gear"
 # where the template's solutions are long, one of these is taken if it saves enough (deeprubik.ladder.shared.best_shared)
 EXCEPTIONS = {"corners first": ("spin", "face", "block", "corner+", "edge+", "wing", "corner", "centre", "gear"),
               "centres first": ("spin", "face", "block", "centre", "gear", "corner", "edge+", "wing", "corner+")}
-MOST_FACED = ("corner+", "corner", "block", "edge+", "wing", "centre", "gear", "face", "spin")     # a tied group is named after its first
+# a tied group is named after its first
+MOST_FACED = ("corner+", "corner", "block", "edge+", "wing", "centre", "gear", "face", "spin")
 
 
 def family(kind: Kind) -> str:
@@ -85,7 +85,8 @@ def placements(kind: Kind, homes: Sequence[int], open_slots: int, same: Sequence
     count: dict[tuple, int] = {}
     for h in homes:
         count[same[h]] = count.get(same[h], 0) + 1
-    ways = math.lgamma(open_slots + 1) - math.lgamma(open_slots - len(homes) + 1) - sum(math.lgamma(c + 1) for c in count.values())
+    alike = sum(math.lgamma(c + 1) for c in count.values())
+    ways = math.lgamma(open_slots + 1) - math.lgamma(open_slots - len(homes) + 1) - alike
     return max(0.0, ways / math.log(2) + len(homes) * math.log2(kind.visible_turns))
 
 
@@ -136,12 +137,13 @@ class RungPlan:
 def plan_rungs(kinds: Sequence[Kind], look: np.ndarray, names: Sequence[str], together: Sequence[int], first_cap: float = 64.0,
                cap: float = 80.0, template: Sequence[str] = TEMPLATE, alone: Sequence[float] | None = None,
                table: float = 0.0, kind_cap: float = 66.5) -> list[RungPlan]:
-    """The rungs of one puzzle: family by family in the template's order, the kinds of a family together while they fit in ``cap``
-    bits (``first_cap`` for the first rung, whose actions are the puzzle's own moves). A kind of more than ``kind_cap`` bits is split
-    by colour into rungs of its own, wherever it comes: 24 wings are the same two rungs on every puzzle that has them.
+    """The rungs of one puzzle: family by family in the template's order, the kinds of a family together while they fit in
+    ``cap`` bits (``first_cap`` for the first rung, whose actions are the puzzle's own moves). A kind of more than ``kind_cap``
+    bits is split by colour into rungs of its own, wherever it comes: 24 wings are the same two rungs on every puzzle that has
+    them.
 
-    ``alone`` is what the cheapest macro costs that moves a kind and nothing else. Within a family the dearest kind goes first, while
-    there is still freedom, and the one with cheap macros of its own last.
+    ``alone`` is what the cheapest macro costs that moves a kind and nothing else. Within a family the dearest kind goes first,
+    while there is still freedom, and the one with cheap macros of its own last.
 
     Neighbouring rungs that fit in ``table`` bits together are one rung, "wing/corner": an exact table solves both in fewer moves,
     and as nothing is trained for it, nothing is lost that puzzles could share."""
@@ -153,7 +155,8 @@ def plan_rungs(kinds: Sequence[Kind], look: np.ndarray, names: Sequence[str], to
             if names[k.index] == name:
                 clusters.setdefault(together[k.index], []).append(k)
         fresh = True                                             # a family starts a rung of its own
-        for group in sorted(clusters.values(), key=lambda g: (-max(alone[k.index] for k in g), -max(k.log2_states for k in g), g[0].index)):
+        for group in sorted(clusters.values(), key=lambda g: (-max(alone[k.index] for k in g), -max(k.log2_states for k in g),
+                                                              g[0].index)):
             limit = cap if out else first_cap
             if len(group) > 1:                                   # tied kinds stay in one rung whatever they hold
                 parts = [[Part(k.index, list(range(k.n)), placements(k, range(k.n), k.n, looks(k, look))) for k in group]]

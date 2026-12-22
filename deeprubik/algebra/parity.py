@@ -1,18 +1,18 @@
 """What a puzzle's pieces cannot do on their own: parities and twist sums, worked out exactly.
 
-For one kind of piece with n places and a group T of ways to sit in a place, every element has a *class*: the sign of its permutation
-of the places, and the sum of its turns in T made commutative. The elements of class 0 are the *core*: even permutations with
-twist sum 0. On nearly every puzzle the core of every kind is there in full, and independently of the other kinds, so the group is
-known completely from the classes its moves have (``Classes.complete`` checks it by comparing group orders).
+For one kind of piece with n places and a group T of ways to sit in a place, every element has a *class*: the sign of its
+permutation of the places, and the sum of its turns in T made commutative. The elements of class 0 are the *core*: even
+permutations with twist sum 0. On nearly every puzzle the core of every kind is there in full, and independently of the other
+kinds, so the group is known completely from the classes its moves have (``Classes.complete`` checks it by comparing group
+orders).
 
 Then questions about a rung of a ladder are questions about classes. The rung's actions reach everything the earlier rungs leave
 exactly when they generate the core of the rung's pieces and their classes, together with those a look-alike hides (swapping two
 pieces that look the same changes the sign and nothing that can be seen), are all the classes that the earlier rungs leave.
 
-Classes live in a finite commutative group, given here as the integer vectors modulo some relations. A set of classes is the lattice
-its vectors and the relations span, kept as an echelon basis (``Lattice``): orders, membership and "those that are 0 on the kinds
-already solved" are read off the basis.
-"""
+Classes live in a finite commutative group, given here as the integer vectors modulo some relations. A set of classes is the
+lattice its vectors and the relations span, kept as an echelon basis (``Lattice``): orders, membership and "those that are 0 on
+the kinds already solved" are read off the basis."""
 from __future__ import annotations
 
 import math
@@ -97,7 +97,8 @@ class KindClasses:
                     break
         if self.vector is None:                                  # T is not cyclic: a number for every element, and T's products
             self.vector = np.eye(t, dtype=np.int64)
-            self.relations = [(self.vector[a] + self.vector[b] - self.vector[mul[a, b]]).tolist() for a in range(t) for b in range(t)]
+            self.relations = [(self.vector[a] + self.vector[b] - self.vector[mul[a, b]]).tolist()
+                              for a in range(t) for b in range(t)]
         self.width = 1 + self.vector.shape[1]
         self.relations = [[2] + [0] * (self.width - 1)] + [[0] + r for r in self.relations]
         self.classes = Lattice(self.width, self.relations).index

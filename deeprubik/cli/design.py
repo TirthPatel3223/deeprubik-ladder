@@ -33,7 +33,8 @@ from deeprubik.updaters.value import DaviConfig
 from deeprubik.utils.log import tee
 from deeprubik.utils.paths import DATA, ROOT
 
-SOURCE_HELP = ("a registered puzzle, a puzzle of the corpus (pg_3x3x3), a puzzle of the collection (4x4-mixup), move tables (.json or .npz), a cubing.js model, or an "
+SOURCE_HELP = ("a registered puzzle, a puzzle of the corpus (pg_3x3x3), a puzzle of the collection (4x4-mixup), "
+               "move tables (.json or .npz), a cubing.js model, or an "
                "engine export folder")
 
 
@@ -53,7 +54,8 @@ class Analyse(Command):
 
     def arguments(self, ap: argparse.ArgumentParser) -> None:
         ap.add_argument("source", help=SOURCE_HELP)
-        ap.add_argument("--ladder", choices=("auto", "subgroup", "shared", "lazy", "none"), default="auto", help="which design to show")
+        ap.add_argument("--ladder", choices=("auto", "subgroup", "shared", "lazy", "none"), default="auto",
+                        help="which design to show")
         ap.add_argument("--no-count", action="store_true", help="do not count the states, which takes minutes on a large puzzle")
         ap.add_argument("--out", default=None, help="folder for the design and what was measured (default data/designs/<puzzle>)")
         lever_option(ap, "--design", "auto", "the designer's rules")
@@ -134,7 +136,8 @@ class Auto(Command):
     def arguments(self, ap: argparse.ArgumentParser) -> None:
         ap.add_argument("source", help=SOURCE_HELP)
         ap.add_argument("--ladder", default="auto", help="auto: designed by measurement; subgroup: a chain of move-restricted "
-                                                         "subgroups; shared: rungs like every other puzzle's; or the name of a hand-written ladder")
+                                                         "subgroups; shared: rungs like every other puzzle's; or the name of a "
+                                                         "hand-written ladder")
         ap.add_argument("--out", default=None, help="run folder (default data/auto/<puzzle>/<ladder>_r<radius>)")
         lever_option(ap, "--design", "auto", "the designer's rules, and what happens when the test fails")
         lever_option(ap, "--train", "auto.train", "when a rung's training stops, and how it is repaired")

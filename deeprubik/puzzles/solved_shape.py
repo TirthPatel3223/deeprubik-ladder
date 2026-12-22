@@ -1,8 +1,7 @@
 """One puzzle of the collection: the states of its solved shape as a permutation puzzle, in one ``.npz`` file.
 
-Apart from ``deeprubik.puzzles.collection``, which makes the files, so that reading them needs neither torch nor the engine exports:
-many processes read them at once.
-"""
+Apart from ``deeprubik.puzzles.collection``, which makes the files, so that reading them needs neither torch nor the engine
+exports: many processes read them at once. """
 from __future__ import annotations
 
 import json

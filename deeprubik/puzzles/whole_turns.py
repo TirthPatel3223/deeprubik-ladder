@@ -5,11 +5,11 @@ rotation is an element of the group, the rotated solved state is a second goal. 
 it is followed by the rotation that brings it back, which in the hand means turning the rest of the puzzle the other way.
 
 Exact: a rotation is looked up in the group, and a piece is locked only if every place the moves can bring it to is reached by
-exactly one of the rotations found, so that every state has one rotated copy with the piece at home. Pieces that only ever move as
-the whole puzzle does (the face centres of a Megaminx) are the frame of the puzzle, and holding them comes first. Some puzzles have no such
-piece: a 3x3x2 turns as a whole only about its long axis, and its corners also change ends. They keep their few goals; turning the
-two end layers against each other goes from one to the next, so aiming at one of them costs a couple of turns.
-"""
+exactly one of the rotations found, so that every state has one rotated copy with the piece at home. Pieces that only ever move
+as the whole puzzle does (the face centres of a Megaminx) are the frame of the puzzle, and holding them comes first. Some
+puzzles have no such piece: a 3x3x2 turns as a whole only about its long axis, and its corners also change ends. They keep their
+few goals; turning the two end layers against each other goes from one to the next, so aiming at one of them costs a couple of
+turns. """
 from __future__ import annotations
 
 import numpy as np
@@ -69,8 +69,8 @@ def rotations(frames: np.ndarray, tol: float = 2e-3) -> tuple[np.ndarray, np.nda
 def lock(perms: np.ndarray, visible: np.ndarray, frames: np.ndarray) -> dict | None:
     """How to hold one piece still, or None when no rotation of the puzzle can be reached by its moves.
 
-    ``perms`` are the moves in image form. The answer has ``perms`` (every move followed by its rotation), ``rotation`` (which one,
-    0 for none), ``images`` and ``matrices`` of the rotations, and ``slot``, the positions of the piece that is held."""
+    ``perms`` are the moves in image form. The answer has ``perms`` (every move followed by its rotation), ``rotation`` (which
+    one, 0 for none), ``images`` and ``matrices`` of the rotations, and ``slot``, the positions of the piece that is held."""
     matrices, images = rotations(frames)
     if len(images) < 2:
         return None

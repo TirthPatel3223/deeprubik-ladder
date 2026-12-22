@@ -122,6 +122,7 @@ new command replaces which old script.
 | `docs/tangram.md` | the Tangram Cube Extreme, compiled from its 3D model |
 | `docs/autonomy.md`, `docs/certificate.md` | the one-command pipeline; the proof that a ladder covers every state |
 | `docs/bandaged.md`, `docs/cuboids.md`, `docs/domains.md` | puzzles whose moves can be blocked |
+| `docs/shared_ladders.md`, `docs/shared_ladders_catalogue.md` | the same rungs on every puzzle, and which rungs puzzles share |
 | `docs/lhbl.md` | targets from limited-horizon searches |
 | `docs/one_network.md`, `docs/universal_network.md`, `docs/search_distribution.md` | one network for a puzzle, and for many |
 | `docs/cayley_graphs_twisty_puzzles_and_hierarchical_rl_solvers.md` | the design note the project started from |

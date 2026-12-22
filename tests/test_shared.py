@@ -1,5 +1,5 @@
-"""Shared ladders (deeprubik/ladder/shared.py): kinds of piece, the theory of what a rung has to generate, macros that keep the earlier
-rungs, and whole designs, checked against sympy and against the certificate, which know nothing of that theory."""
+"""Shared ladders (deeprubik/ladder/shared.py): kinds of piece, the theory of what a rung has to generate, macros that keep the
+earlier rungs, and whole designs, checked against sympy and against the certificate, which know nothing of that theory."""
 from __future__ import annotations
 
 import math
@@ -13,12 +13,14 @@ from deeprubik.algebra.parity import Classes, Lattice, permutation_sign
 from deeprubik.algebra.perm_model import build_point_model
 from deeprubik.algebra.schreier import Chain, members
 from deeprubik.algebra.structure import analyse
+from deeprubik.ladder.catalogue import catalogue, rung_type
 from deeprubik.ladder.certify import certify_ladder
 from deeprubik.ladder.families import TEMPLATE
 from deeprubik.ladder.ladder import Ladder
 from deeprubik.ladder.macros import Pool, WordBall, stabiliser_words
 from deeprubik.ladder.shared import SharedConfig, best_shared, design_shared
-from deeprubik.puzzles.registry import get_puzzle
+from deeprubik.puzzles.registry import get_puzzle, open_puzzle
+from deeprubik.utils.paths import CORPUS
 
 
 def images(model) -> np.ndarray:
@@ -106,3 +108,44 @@ def test_puzzle_outside_the_theory_and_the_order_of_the_rungs() -> None:
     assert place == sorted(place)
     cfg = SharedConfig()
     assert all(r.plan.bits <= (cfg.macro_bits if i else cfg.first_bits) for i, r in enumerate(shared.rungs))
+
+
+def test_a_macro_is_found_everywhere_it_can_be_played_for_the_least(toy) -> None:
+    _, model, _ = toy
+    kinds = find_kinds(images(model), model.visible)
+    pool = Pool(WordBall(model.gens, model.move_cost, model.inverse, 2000), kinds, model.visible)
+    turns = np.arange(1, 1 + model.num_moves)
+    macro = 1 + int(np.argmax((pool.tables[1:] != np.arange(model.n)).any(axis=1)))
+    held = kinds[0].slots[0]
+    allowed = np.ones((model.n, model.n), dtype=bool)
+    allowed[held] = np.eye(model.n, dtype=bool)[held]            # nothing may come to these places but what is there
+    rows = pool.spread(macro, turns, allowed, most=500)
+    assert len(rows)
+    assert (pool.tables[rows][:, held] == held).all()
+    for r in rows[:40]:
+        word = pool.word(int(r))
+        assert (model.compile(word) == pool.tables[r]).all() and model.word_cost(word) <= pool.cost[r]
+    # every conjugate by one turn that holds them is there, or something as cheap that does the same
+    by_table = {t.tobytes(): int(c) for t, c in zip(pool.tables, pool.cost)}
+    for g in range(model.num_moves):
+        word = (g, *pool.word(macro), int(model.inverse[g]))
+        table = model.compile(word).astype(np.int16)
+        if (table[held] == held).all() and (table != np.arange(model.n)).any():
+            assert by_table[table.tobytes()] <= model.word_cost(word)
+
+
+@pytest.mark.skipif(not (CORPUS / "pg").exists(), reason="the corpus is not here")
+def test_wings_are_the_same_rungs_wherever_they_come_and_walks_mix() -> None:
+    rows = []
+    for name in ("pg_4x4x4", "pg_5x5x5"):                        # first in the one, after the edges in the other
+        model = build_point_model(open_puzzle(name).build())
+        shared = design_shared(model, analyse(model))
+        assert shared.complete
+        cfg = SharedConfig()
+        learned = [r for r in shared.rungs if r.mode == "learned"]
+        assert all(cfg.least_mixing <= r.mixing <= 1.5 * cfg.mixing for r in learned)
+        rows.append({"puzzle": name, **shared.report()})
+    wings = [[rung_type(row, g) for g in row["rungs"] if g["family"] == "wing"] for row in rows]
+    assert wings[0] == wings[1] and len(wings[0]) == 2
+    text = catalogue(rows)
+    assert "2 puzzles, 2 with a ladder that is proven complete" in text and "pg_4x4x4, pg_5x5x5" in text

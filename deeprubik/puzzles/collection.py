@@ -32,12 +32,11 @@ from deeprubik.algebra.groupoid import build_home_puzzle, loop_edges, loop_permu
 from deeprubik.algebra.schreier import Chain, members
 from deeprubik.io.engine import load_engine, read_header
 from deeprubik.puzzles.registry import PUZZLES, open_puzzle
-from deeprubik.puzzles.whole_turns import lock
 from deeprubik.puzzles.solved_shape import FOLDER, SolvedShape
+from deeprubik.puzzles.whole_turns import lock
 from deeprubik.sim.gather import GatherPuzzle
 from deeprubik.sim.partial import PartialPuzzle
 from deeprubik.utils.paths import CORPUS, DATA, ROOT
-
 
 LOOPS_FILE = "loops.json"
 
@@ -52,8 +51,8 @@ def exports_folder() -> Path:
 def with_one_goal(s: SolvedShape) -> SolvedShape:
     """The puzzle with one piece held still, if its moves can turn the whole puzzle (``whole_turns``); else as it is.
 
-    Words then contain whole-puzzle rotations, ``@k``: the k-th matrix of ``report["rotations"]``, applied to the whole puzzle. They
-    cost nothing and in the hand mean that the later turns are read in the new orientation."""
+    Words then contain whole-puzzle rotations, ``@k``: the k-th matrix of ``report["rotations"]``, applied to the whole puzzle.
+    They cost nothing and in the hand mean that the later turns are read in the new orientation."""
     p = s.puzzle
     if s.frames is None or p.add.any():
         return s
@@ -176,13 +175,15 @@ def _from_export(folder: Path, budget: int, log: Callable[[str], None]) -> Solve
     home, words, report = build_home_puzzle(partial, partial.rule, group, budget=budget)
     names = [tuple(partial.move_names[x] for x in w) for w in words]
     last = group["growth"][-1][0] / max(1, group["loops_sifted"])
-    return SolvedShape(folder.name, title, app, "graph" if note["complete"] else "ball", home, frames[partial.rule.keys[0]], names,
+    return SolvedShape(folder.name, title, app, "graph" if note["complete"] else "ball", home, frames[partial.rule.keys[0]],
+                       names,
                        {**note, "order_log10": round(math.log10(group["order"]), 3), "loops": group["loops_sifted"],
                         "growth": group["growth"], "last_new_loop_share": round(last, 4),
                         "loop_costs": [report["loop_cost_min"], report["loop_cost_max"]]})
 
 
-def _from_loops(folder: Path, title: str, app: str, note: dict, frames: np.ndarray, partial: PartialPuzzle, budget: int) -> SolvedShape:
+def _from_loops(folder: Path, title: str, app: str, note: dict, frames: np.ndarray, partial: PartialPuzzle,
+                budget: int) -> SolvedShape:
     """A puzzle whose shapes are too many for even a ball of them to have a loop: loops that the exporter looked for on the engine
     itself (``loops.gen.ts`` of Cube_Modeling), each a permutation of the solved puzzle's stickers. The shortest are the moves,
     and as many of the others as it takes to generate what all of them do."""
@@ -214,7 +215,8 @@ def _from_loops(folder: Path, title: str, app: str, note: dict, frames: np.ndarr
         rest = order[~members(chain, to[order].astype(np.int32))]
         chosen.append(rest[0])
     chosen = list(dict.fromkeys(j for i in chosen for j in (int(i), index[np.argsort(to[i]).tobytes()])))
-    rows, tables = [words[i] for i in chosen], np.argsort(to[chosen], axis=1)      # a place's new sticker is the one that went there
+    # a place's new sticker is the one that went there
+    rows, tables = [words[i] for i in chosen], np.argsort(to[chosen], axis=1)
     inverse = np.asarray([chosen.index(index[np.argsort(to[i]).tobytes()]) for i in chosen])
     width = len(at)
     puzzle = GatherPuzzle(name=f"{folder.name}-home", move_names=tuple(f"l{i}" for i in range(len(rows))),
@@ -292,7 +294,8 @@ def collect(names: Sequence[str] = (), redo: bool = False, log: Callable[[str], 
         try:
             s = collect_one(name, log=log)
             s.save(path)
-            rows[name] = {"route": s.route, "title": s.title, "app": s.app, "positions": s.puzzle.dim, "moves": s.puzzle.num_moves,
+            rows[name] = {"route": s.route, "title": s.title, "app": s.app, "positions": s.puzzle.dim,
+                          "moves": s.puzzle.num_moves,
                           **{k: s.report.get(k) for k in ("order_log10", "shapes", "last_new_loop_share", "loop_costs")}}
         except Exception as err:                                 # one puzzle that fails must not stop the others
             rows[name] = {"route": sources()[name][0], "error": f"{type(err).__name__}: {err}"}
