@@ -70,12 +70,14 @@ class Shared(Command):
         ap.add_argument("--report", metavar="FILE", help="design nothing: write which rungs the puzzles designed so far share")
 
     def run(self, args: argparse.Namespace) -> int:
-        names = args.names or sorted(p.stem for p in FOLDER.glob("*.npz") if not p.stem.startswith("pg_"))
-        if args.report:
-            found = [Path(args.out) / name / "shared_r7" / REPORT_FILE for name in names]
-            rows = [json.loads(f.read_text(encoding="utf-8")) for f in found if f.exists()]
+        everything = sorted(p.stem for p in FOLDER.glob("*.npz"))
+        names = args.names or [name for name in everything if not name.startswith("pg_")]
+        if args.report:                                          # with those of the corpus that were asked for by name
+            found = {name: Path(args.out) / name / "shared_r7" / REPORT_FILE for name in args.names or everything}
+            rows = [json.loads(f.read_text(encoding="utf-8")) for f in found.values() if f.exists()]
+            missing = [name for name in names if not found[name].exists()]
             Path(args.report).write_text(catalogue(rows), encoding="utf-8")
-            print(f"{len(rows)} of {len(names)} puzzles: {args.report}")
+            print(f"{len(rows)} puzzles: {args.report}" + (f"; no ladder yet: {', '.join(missing)}" if missing else ""))
             return OK
         bad = []
         for name in names:

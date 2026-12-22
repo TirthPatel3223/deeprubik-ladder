@@ -573,6 +573,22 @@ def _random_elements(gens: Sequence[np.ndarray], count: int, rng: np.random.Gene
     return out
 
 
+def _count_exchanges(model, allowed: np.ndarray, leaf: Callable | None, log: Callable[[str], None]) -> Subgroup | None:
+    """K when every feature at its goal means solved: the exchanges of look-alikes that the group contains, counted exactly.
+    None if there are too many cases, or if a feature sees more than the colours."""
+    t0 = time.time()
+    images = np.argsort(model.gens, axis=1).astype(np.int32)
+    whole = unseen_subgroup(images, find_kinds(images, model.visible), np.asarray(model.visible, dtype=np.int64))
+    if whole is None:
+        return None
+    gens = [np.argsort(g) for g in np.asarray(whole.gens).reshape(-1, model.n)]
+    if not all(allowed[np.arange(model.n), g].all() and (leaf is None or leaf(g)) for g in gens):
+        return None
+    log(f"  K is the exchanges of look-alikes the group contains: order 2^{math.log2(whole.order):.2f}, exact "
+        f"({time.time() - t0:.1f} s)")
+    return Subgroup(gens, whole.order, 0, time.time() - t0)
+
+
 def certify_ladder(ladder, node_budget: int = 200_000, search_budget: int = 20_000, witness_samples: int = 200,
                    bfs_states: int = 30_000_000, log: Callable[[str], None] | None = None) -> LadderCertificate:
     """The certificate of a built ladder (module docstring). Networks are not needed: only actions, tables and
@@ -640,7 +656,9 @@ def certify_ladder(ladder, node_budget: int = 200_000, search_budget: int = 20_0
     all_feats = [f for r in ladder.rungs for f in r.features]
     log("  colour-preserving subgroup K (every rung at its goal):")
     allowed, leaf = feature_constraint(model.n, all_feats)
-    k_group = chain.subgroup(allowed, leaf=leaf, log=log)
+    k_group = _count_exchanges(model, allowed, leaf, log) if solved else None
+    if k_group is None:                                          # not known to be the exchanges, or too many to go through
+        k_group = chain.subgroup(allowed, leaf=leaf, log=log)
     if not solved:
         # The slot-by-slot check is sufficient, not necessary: pieces can be forced into place by the group (the
         # stickers of one cubie lying in several orbits). Decide it on the group: K is every state with all rungs at
@@ -655,12 +673,6 @@ def certify_ladder(ladder, node_budget: int = 200_000, search_budget: int = 20_0
             log("  every feature at its goal means solved: proved on the group (every element of K preserves colours)")
         else:
             problems = ["undecided: the search for K ran out of budget, and the slot-by-slot check fails"] + problems
-    if solved and not k_group.exact:                             # then K is the exchanges of look-alikes, which can be counted
-        images = np.argsort(model.gens, axis=1).astype(np.int32)
-        whole = unseen_subgroup(images, find_kinds(images, model.visible), np.asarray(model.visible, dtype=np.int64))
-        if whole is not None and whole.order % k_group.order == 0:
-            k_group = Subgroup([np.argsort(g) for g in whole.gens], whole.order, 0, k_group.seconds)
-            log(f"  K is the exchanges of look-alikes the group contains: order 2^{math.log2(whole.order):.2f}, exact")
     bound = chain.order // k_group.order
     product = math.prod(c.reached for c in certs) if all(c.reached is not None for c in certs) else None
     cert = LadderCertificate(rungs=certs, group_order=chain.order, colour_subgroup=k_group, visible_bound=bound,

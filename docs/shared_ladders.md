@@ -100,7 +100,7 @@ unseen. On a puzzle that ties its kinds together this can leave a later kind odd
 its corners in a position that no macro of the corner rung can solve. The proof counts these exchanges
 (`deeprubik/algebra/exchanges.py`), and that is why wings and corners are one rung there.
 
-The certificate (`python -m deeprubik check`, `deeprubik/ladder/certify.py`) is a second proof that shares little with the first: the
+The certificate (`python -m deeprubik certify <puzzle folder>`, `deeprubik/ladder/certify.py`) is a second proof that shares little with the first: the
 number of states every rung reaches, multiplied over the rungs, must be exactly the number of states of the puzzle. It is what found
 the error with the exchanges in the first version of the proof above.
 
