@@ -43,6 +43,10 @@ class RungSpec:
     # not learn which coset a state is in (a twist sum mod 3 is a parity), and an action of 262 moves distorts its one-step
     # targets.
     bridge_words: list[list[int]] | None = None
+    # A later rung may need a dear word for a parity that no rung from this one on changes. It is tested, and put right by a
+    # cheap word, before this rung: [{"rung": its index, "actions": which of its actions do without the dear word, "words": ...}].
+    # Only a short cut: the later rung keeps its own word, so nothing that is proven or trained depends on it.
+    settles: list[dict] | None = None
 
 
 def specs_to_json(specs: Sequence[RungSpec]) -> list[dict]:

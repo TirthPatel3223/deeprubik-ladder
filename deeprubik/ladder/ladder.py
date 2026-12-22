@@ -66,6 +66,7 @@ class Rung:
     table: CosetTable | None = None
     heuristic: Heuristic | None = None   # a learned rung's network, once it is trained
     bridger: Bridger | None = None       # when the spec has bridge_words
+    settlers: list[tuple[Quotient, Bridger]] = field(default_factory=list)     # later rungs' parities, put right before this
     info: dict = field(default_factory=dict)
 
 
@@ -323,12 +324,19 @@ class Ladder:
         fps = self.rung_fingerprints()
         pool: list[Word] = [(m,) for m in range(self.model.num_moves)]
         fixed: list[Feature] = []                     # features of the rungs already built
-        self.rungs = []
+        self.rungs: list[Rung] = []
         self.legacy = []
         for i, spec in enumerate(self.specs[:upto]):
             rung, pool = self._build_rung(i, spec, pool, fixed, cache, fps[i])
             fixed = fixed + rung.features
             self.rungs.append(rung)
+        for rung in self.rungs:
+            for s in rung.spec.settles or []:
+                if s["rung"] < len(self.rungs):
+                    later = self.rungs[s["rung"]]
+                    plain = ActionSet.from_words(self.model, [tuple(later.spec.action_words[a]) for a in s["actions"]])
+                    q = Quotient(later.features, plain, name=later.spec.name)
+                    rung.settlers.append((q, Bridger(self.model, q, self.alg, [tuple(w) for w in s["words"]])))
         if cache is not None:
             for i in reversed(range(len(self.rungs))):        # the last first: a landing-aware rung needs the next one's
                 self._load_network(i, cache)
@@ -519,8 +527,13 @@ class Ladder:
         for rung in self.rungs[:upto]:
             q = rung.quotient
             name = rung.spec.name
-            vec = q.project(lab)
             bridge_cost = 0
+            for later, settler in rung.settlers:
+                for a in settler.plan(later.project(lab)) or []:             # None: the later rung's own word is needed
+                    lab = lab[self.model.compile(settler.words[a])]
+                    pieces.append(settler.words[a])
+                    bridge_cost += settler.costs[a]
+            vec = q.project(lab)
             if rung.bridger is not None:
                 plan = rung.bridger.plan(vec)
                 if plan is None:

@@ -18,6 +18,8 @@ from deeprubik.ladder.certify import certify_ladder
 from deeprubik.ladder.families import TEMPLATE
 from deeprubik.ladder.ladder import Ladder
 from deeprubik.ladder.macros import Pool, WordBall, stabiliser_words
+from deeprubik.ladder.quotient import ActionSet, Quotient
+from deeprubik.ladder.reach import Bridger
 from deeprubik.ladder.shared import SharedConfig, best_shared, design_shared
 from deeprubik.puzzles.registry import get_puzzle, open_puzzle
 from deeprubik.utils.paths import CORPUS
@@ -134,6 +136,37 @@ def test_a_macro_is_found_everywhere_it_can_be_played_for_the_least(toy) -> None
             assert by_table[table.tobytes()] <= model.word_cost(word)
 
 
+def check_that_a_parity_is_put_right_early(model, specs) -> None:
+    """The corners of a 4x4x4 can only be left odd with a long word. A short one before the centres, and they never are."""
+    ladder = Ladder(model, analyse(model), specs)
+    j, entry = next((j, e) for j, s in enumerate(specs) for e in s.settles or [])
+    i = entry["rung"]
+    assert j < i
+    plain = ActionSet.from_words(model, [tuple(specs[i].action_words[a]) for a in entry["actions"]])
+    quotient = Quotient(ladder._features(specs[i]), plain)
+    settler = Bridger(model, quotient, ladder.alg, [tuple(w) for w in entry["words"]])
+    dear = max(model.word_cost(tuple(w)) for w in specs[i].action_words)
+    assert max(settler.costs) < 0.8 * dear
+    earlier = [f for s in specs[:j] for f in ladder._features(s)]
+    assert ladder._fixes(earlier, model.compile_many(settler.words)).all()
+    rng, odd = np.random.default_rng(0), 0
+    tables = [model.compile_many([tuple(w) for w in s.action_words]) for s in specs]
+    for n in range(20):
+        lab = np.arange(model.n)
+        for _ in range(40):                                      # what the rungs before may leave
+            t = tables[int(rng.integers(j, len(specs)))]
+            lab = lab[t[rng.integers(len(t))]]
+        lab = lab[model.compile(settler.words[0])] if n % 2 else lab
+        odd += settler.group.contains(quotient.project(lab)) is False
+        for a in settler.plan(quotient.project(lab)):
+            lab = lab[model.compile(settler.words[a])]
+        for t in tables[j:i]:                                    # whatever the rungs between do
+            for _ in range(15):
+                lab = lab[t[rng.integers(len(t))]]
+        assert settler.group.contains(quotient.project(lab))
+    assert 3 < odd < 17
+
+
 @pytest.mark.skipif(not (CORPUS / "pg").exists(), reason="the corpus is not here")
 def test_wings_are_the_same_rungs_wherever_they_come_and_walks_mix() -> None:
     rows = []
@@ -145,6 +178,8 @@ def test_wings_are_the_same_rungs_wherever_they_come_and_walks_mix() -> None:
         learned = [r for r in shared.rungs if r.mode == "learned"]
         assert all(cfg.least_mixing <= r.mixing <= 1.5 * cfg.mixing for r in learned)
         rows.append({"puzzle": name, **shared.report()})
+        if name == "pg_4x4x4":
+            check_that_a_parity_is_put_right_early(model, shared.specs)
     wings = [[rung_type(row, g) for g in row["rungs"] if g["family"] == "wing"] for row in rows]
     assert wings[0] == wings[1] and len(wings[0]) == 2
     text = catalogue(rows)

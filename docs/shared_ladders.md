@@ -76,6 +76,13 @@ mixed in 7 to 24, and one in 114. So part of a rung's macros is chosen for the p
 walks still need more than 40 actions, macros are added that do most to the slowest mode of the walk (an eigenvector of one
 sticker's walk over the places). It also made most solutions shorter: 580 to 502 moves on the 6x6x6.
 
+**Parities are put right early.** On many cubes the last pieces can be left with a parity that only a long word changes: 105 moves
+on the 30 degree mixup, over 1000 on the Elite Skewb, for about half of all states. But the parity is fixed as soon as no later macro
+changes it. The designer goes back to that rung and looks for a word there, where few pieces are home yet (29 moves on the
+mixup). The rung's `settles` in the ladder file says which later rung it is for; the solver tests the state exactly before the rung
+and plays the word if it is needed (`Ladder.descend`). No network sees any of this, and the late rung keeps its own word, so what is
+proven does not rest on it.
+
 ## 4. What is proven
 
 For a kind of n pieces, the *core* is every even permutation without a net turn. On nearly every puzzle the group is the cores of all

@@ -47,6 +47,7 @@ class SharedConfig:
     exception: float = 0.75           # if that makes its solutions this many times as long, or shorter
     rare: float = 0.1                 # a class that fewer of a learned rung's macros change than this is left to bridge words
     tied_bits: float = 4.0
+    settle_from: float = 3.0          # dear words for a parity are looked for earlier in the ladder if they cost more on average
     mixing: int = 40                  # random macros after which a learned rung should be mixed: rungs that trained took 7 to 24,
     least_mixing: int = 7             # one that never did 151, and rungs that mix in 2 got lost
 
@@ -63,6 +64,7 @@ class SharedRung:
     complete: bool                    # proven: actions and bridges reach every state the earlier rungs leave
     proof: str = ""
     mixing: int | None = None         # random actions after which walks from the goal are mixed (learned rungs)
+    parity: float = 0.0               # the part of ``moves`` that goes to its dear words for a parity
 
 
 @dataclass
@@ -93,7 +95,8 @@ class SharedLadder:
                 "rungs": [{"family": r.plan.family, "kinds": sorted({p.kind for p in r.plan.parts}),
                            "bits": round(r.plan.bits, 2), "mode": r.mode,
                            "actions": r.macros, "mean_cost": round(r.mean_cost, 2),
-                           "support": round(r.support, 2), "moves": round(r.moves, 1), "mixing": r.mixing, "complete": r.complete,
+                           "support": round(r.support, 2), "moves": round(r.moves, 1),
+                           "parity": round(r.parity, 1), "mixing": r.mixing, "complete": r.complete,
                            "proof": r.proof} for r in self.rungs]}
 
 
@@ -114,6 +117,8 @@ class _Designer:
         self.own: dict[int, np.ndarray] = {}                     # the macros of the rungs made, by kind
         self.price: dict[int, float] = {}                        # moves it takes to put one piece of a finished kind right
         self.steps: list[tuple[np.ndarray, np.ndarray]] = []     # the places of every rung made, and what it looks at
+        self.starts: list[dict[int, list[int]]] = []             # ``done`` as it was before every rung
+        self.pending: list[tuple[int, int, Chain, np.ndarray]] = []     # parities that are put right early (see ``settle``)
         self.done: dict[int, list[int]] = {}                     # kind -> slots whose pieces are home
         self.kept = np.arange(1, len(self.pool))                 # elements that keep the solved pieces looking solved
         self.weights = np.random.default_rng(5).integers(1, 2**63, size=(model.n, int(self.look.max()) + 2), dtype=np.uint64)
@@ -164,6 +169,7 @@ class _Designer:
         owner = np.concatenate([np.repeat(np.arange(len(open_[k])) + 1000 * j, self.kinds[k].s) for j, k in enumerate(target)])
         starts = np.flatnonzero(np.r_[True, owner[1:] != owner[:-1]])
         need = self.needed(target, ends)
+        self.starts.append({k: list(s) for k, s in self.done.items()})
         table = plan.bits <= cfg.table_bits
         got = partial_got = None
         if not self.done:
@@ -197,6 +203,8 @@ class _Designer:
         w = self.wrong(chosen, reps, starts, seen)
         support = float(w.sum(axis=1)[w.any(axis=1)].mean())
         moves = self.moves(plan, got, reps, starts, seen)
+        dear = [int(r) for r in chosen[self.dear(chosen)]] if table else list(bridges)
+        self.last = need, chosen if not table else np.setdiff1d(chosen, dear), dear
         name = plan.family.replace("/", "-") + f"-{i}"
         spec = RungSpec(name, self.features(target, ends), "table" if table else "learned", action_words=self.words(chosen),
                         bits=round(plan.bits, 2), bridge_words=[list(map(int, pool.word(b))) for b in bridges] or None)
@@ -211,15 +219,116 @@ class _Designer:
             self.price[k] = float(costs.mean()) / max(1.0, min(support, 3.0) - 1)
         self.advance(reps, seen)
         return SharedRung(plan, spec, spec.mode, len(spec.action_words), float(costs.mean()), support, float(moves), complete,
-                          proof, mix)
+                          proof, mix, 0.5 * float(sum(pool.cost[r] for r in dear)))
 
     def moves(self, plan: RungPlan, got: tuple, reps: np.ndarray, starts: np.ndarray, seen: np.ndarray) -> float:
         """Estimated length of the rung's solution with the actions and bridge words of ``check``'s answer; half the time a bridge
         word is not needed."""
-        w = self.wrong(got[0], reps, starts, seen)
+        rows, bridges = got[0], list(got[1])
+        dear = self.dear(rows) if plan.bits <= self.cfg.table_bits else np.zeros(len(rows), dtype=bool)
+        bridges, rows = bridges + rows[dear].tolist(), rows[~dear]
+        w = self.wrong(rows, reps, starts, seen)
         support = float(w.sum(axis=1)[w.any(axis=1)].mean())
-        return self.length(plan, self.target, self.pool.cost[got[0]], support,
-                           len(got[0])) + 0.5 * sum(self.pool.cost[b] for b in got[1])
+        return self.length(plan, self.target, self.pool.cost[rows], support,
+                           len(rows)) + 0.5 * sum(self.pool.cost[b] for b in bridges)
+
+    def dear(self, rows: np.ndarray) -> np.ndarray:
+        """Which of an exact table's actions are its dear words for a parity: those that cost far more than the others, and that
+        the others cannot replace."""
+        cost = self.pool.cost[rows]
+        out = cost > 3 * np.median(cost)
+        if out.any():
+            points = self.points(self.open)
+            out[out] = ~members(Chain(self.restricted(rows[~out], points)), self.restricted(rows[out], points))
+        return out
+
+    def settle(self, i: int, rungs: list["SharedRung"]) -> None:
+        """Put the parity right early that rung ``i`` has dear words for. By then hardly any freedom is left; but as soon as no
+        rung changes the parity any more, a state's is known, and a word that keeps only the rungs before may be very short.
+        The rung keeps its own words: they are needed where this does not work, and nothing proven changes."""
+        pool, cfg = self.pool, self.cfg
+        need, plain, dear = self.last
+        old = 0.5 * float(sum(pool.cost[r] for r in dear))
+        if not dear or old < cfg.settle_from:
+            return
+        points = np.sort(np.concatenate([self.kinds[k].points for k in need.rung]))
+        same = Chain(self.restricted(np.asarray(plain), points))
+
+        def changes(words: list[list[int]], chain: Chain, where: np.ndarray) -> bool:
+            at = np.full(self.model.n, -1, dtype=np.int64)
+            at[where] = np.arange(len(where))
+            t = np.stack([self.model.compile(tuple(w)) for w in words])[:, where]
+            return not members(chain, np.argsort(at[t], axis=1).astype(np.int32)).all()
+
+        j = i
+        while j > 0:
+            s = rungs[j - 1].spec
+            if changes([*s.action_words, *(s.bridge_words or [])], same, points):
+                break
+            if j < i and any(changes(e["words"], same, points) for e in rungs[j].spec.settles or []):
+                break                                            # those are played after this one would be
+            j -= 1
+        done, steps = self.done, self.steps
+        words: list[int] = []
+        try:
+            while j < i:
+                self.done, self.steps = self.starts[j], steps[:j]
+                pending = [p for p in self.pending if p[1] <= j < p[0]]
+                words = self.parity_words(need, plain, dear, same, points, pending, old)
+                if words:
+                    break
+                j += 1
+        finally:
+            self.done, self.steps = done, steps
+        if not words:
+            return
+        spec = rungs[i].spec
+        index = [a for a, w in enumerate(spec.action_words) if not changes([w], same, points)]
+        early = rungs[j].spec
+        early.settles = [*(early.settles or []),
+                         {"rung": i, "actions": index, "words": [list(map(int, pool.word(r))) for r in words]}]
+        self.pending.append((i, j, same, points))
+        new = 0.5 * float(sum(pool.cost[r] for r in words))
+        rungs[i].moves += new - old
+        rungs[i].parity = new
+
+    def parity_words(self, need: "Need", plain: np.ndarray, dear: list[int], same: Chain, points: np.ndarray,
+                     pending: list[tuple], old: float) -> list[int]:
+        """Cheap elements that keep what is done and do to a parity what the elements ``dear`` do, or none."""
+        pool, words = self.pool, []
+        kept = [r[self.kept_here(r)] for r in np.array_split(np.argsort(pool.cost, kind="stable"), 1 + len(pool) // 50_000)]
+        rows = np.concatenate(kept)[:100_000]
+        rows = rows[1:] if len(rows) and pool.cost[rows[0]] == 0 else rows
+        for _, _, chain, where in pending:                       # must not spoil what was put right before
+            rows = rows[members(chain, self.restricted(rows, where))]
+        have = Lattice(need.width, need.hidden + [list(self.class_of(int(r), need.rung)) for r in plain]) if self.exact else None
+        chain = same
+        for _ in range(3):
+            out = rows[~members(chain, self.restricted(rows, points))] if len(rows) else rows
+            if have is not None:
+                out = out[:2000]
+                out = out[[list(self.class_of(int(r), need.rung)) not in have for r in out]] if len(out) else out
+            best = int(out[0]) if len(out) else None
+            if have is not None and (best is None or pool.cost[best] > 12):
+                r = self.bridge(need, have, 60, 8.0)
+                if r is not None and all(members(c, self.restricted(np.array([r]), w))[0] for _, _, c, w in pending):
+                    best = r if best is None or pool.cost[r] < pool.cost[best] else best
+            if best is None:
+                return []
+            words.append(best)
+            if 0.5 * sum(pool.cost[r] for r in words) > 0.8 * old:
+                return []
+            chain = Chain(self.restricted(np.r_[plain, words], points))
+            if have is not None:
+                have.add(list(self.class_of(best, need.rung)))
+            if members(chain, self.restricted(np.asarray(dear), points)).all():
+                return words
+        return []
+
+    def kept_here(self, rows: np.ndarray) -> np.ndarray:
+        """Which of ``rows`` leave the pieces done so far looking solved."""
+        p = self.points(self.done) if self.done else np.empty(0, dtype=int)
+        return (self.look[self.pool.tables[rows][:, p]] == self.look[p]).all(axis=1)
 
     def first_moves(self) -> np.ndarray:
         """The rows of the puzzle's own moves."""
@@ -885,10 +994,11 @@ def design_shared(model: PointModel, structure: Structure, normals: np.ndarray |
     for i, plan in enumerate(plans):
         r = d.rung(i, plan)
         out.rungs.append(r)
+        d.settle(i, out.rungs)
         log(f"rung {i} {plan.family:8s} {'+'.join(map(str, sorted({p.kind for p in plan.parts})))[:12]:5s} "
             f"{plan.bits:6.1f} bits {r.mode:7s} {r.macros:3d} actions of {r.mean_cost:5.1f} moves, "
             f"{r.support:4.1f} places, about {r.moves:4.0f} moves, mixed in {r.mixing}, "
-            f"{len(r.spec.bridge_words or [])} bridges; "
+            f"{len(r.spec.bridge_words or [])} bridges, parity {r.parity:.0f}; "
             f"{'complete' if r.complete else 'GAP'}: {r.proof}")
         if out.moves > longest:
             log(f"order {order}: longer than the best already")
