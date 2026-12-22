@@ -507,7 +507,7 @@ def stabiliser_words(pool: Pool, base: Sequence[int], free: np.ndarray, moves: n
     base places before is kept; an element followed by the inverses of these holds the whole base. Every element of the stabiliser is
     a product of such remainders. Words would double from place to place, so they are given up beyond a limit, which rises only while
     too little is found, and the known elements are combined again and again to find cheaper ones. ``enough`` tells whether elements
-    (image form) generate all there is. Returns the pool rows."""
+    (image form) generate all there is. Returns the pool rows. It takes ``seconds``, or up to five times as long while something is missing."""
     ball, price = pool.ball, [int(c) for c in pool.ball.move_cost]
     inverse = [int(ball.back((m,))[0]) for m in range(len(price))]
     rng = np.random.default_rng(seed)
@@ -552,7 +552,7 @@ def stabiliser_words(pool: Pool, base: Sequence[int], free: np.ndarray, moves: n
     images = {int(r): back(pool.tables[r]) for r in moves}
     plain, last = min(len(ball) - 1, 20_000), 0
     turn, whole = 0, False
-    while time.time() - start < seconds:
+    while time.time() - start < (seconds if whole else 5 * seconds):
         turn += 1
         if turn == 1:                                            # the cheap words
             for r in range(1, plain + 1):
@@ -572,7 +572,7 @@ def stabiliser_words(pool: Pool, base: Sequence[int], free: np.ndarray, moves: n
                 pairs += [(known[int(i)], known[int(k)]) for i, k in rng.integers(0, len(known), (40, 2))]
             for e, f in pairs:
                 sift(f[1][e[1]], e[2] + f[2], j)
-            if time.time() - start > seconds:
+            if time.time() - start > (seconds if whole else 5 * seconds):
                 break
         whole = whole or bool(found) and enough(np.asarray([image for _, image, _ in found.values()]))
         if whole and len(found) >= want and turn >= 4:

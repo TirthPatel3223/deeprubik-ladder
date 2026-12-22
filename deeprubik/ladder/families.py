@@ -4,9 +4,10 @@ A kind's family says how its pieces look and move, not which puzzle they are on:
 
     spin      one piece in one place: it can only turn (a gear on its axis, the held frame's centre)
     face      one face, every piece different and none turns         the six face centres that travel on a mixup
+    block     four faces or more, and the place fixes the turn       side blocks of the Quantum cubes and of flat cuboids
     edge+     two faces, and the piece can flip                      3x3x3 edges
     wing      two faces, and the place fixes the turn                4x4x4 edges
-    corner    three faces or more, and the place fixes the turn      corners of a flat cuboid
+    corner    three faces, and the place fixes the turn               corners of a flat cuboid
     centre    one face, several pieces alike                         4x4x4 centres, Skewby and Curvy Copter petals
     gear      one face, every piece different, and it turns
     corner+   three faces or more, and the piece can turn            3x3x3 corners
@@ -26,8 +27,11 @@ import numpy as np
 
 from deeprubik.algebra.kinds import Kind
 
-TEMPLATE = ("spin", "face", "edge+", "wing", "corner", "centre", "gear", "corner+")
-MOST_FACED = ("corner+", "corner", "edge+", "wing", "centre", "gear", "face", "spin")     # a tied group is named after its first
+TEMPLATE = ("spin", "face", "block", "edge+", "wing", "corner", "centre", "gear", "corner+")
+# where the template's solutions are long, one of these is taken if it saves enough (deeprubik.ladder.shared.best_shared)
+EXCEPTIONS = {"corners first": ("spin", "face", "block", "corner+", "edge+", "wing", "corner", "centre", "gear"),
+              "centres first": ("spin", "face", "block", "centre", "gear", "corner", "edge+", "wing", "corner+")}
+MOST_FACED = ("corner+", "corner", "block", "edge+", "wing", "centre", "gear", "face", "spin")     # a tied group is named after its first
 
 
 def family(kind: Kind) -> str:
@@ -39,7 +43,7 @@ def _family(n: int, t: int, alike: int, faces: int) -> str:
     if n == 1:
         return "spin"
     if faces >= 3:
-        return "corner+" if t > 1 else "corner"
+        return "corner+" if t > 1 else "corner" if faces == 3 else "block"
     if faces == 2:
         return "edge+" if t > 1 else "wing"
     return "centre" if alike > 1 else "gear" if t > 1 else "face"
@@ -123,14 +127,23 @@ class RungPlan:
     def bits(self) -> float:
         return sum(p.bits for p in self.parts)
 
+    @property
+    def families(self) -> list[str]:
+        """More than one where small rungs share an exact table."""
+        return self.family.split("/")
+
 
 def plan_rungs(kinds: Sequence[Kind], look: np.ndarray, names: Sequence[str], together: Sequence[int], first_cap: float = 64.0,
-               cap: float = 80.0, template: Sequence[str] = TEMPLATE, alone: Sequence[float] | None = None) -> list[RungPlan]:
+               cap: float = 80.0, template: Sequence[str] = TEMPLATE, alone: Sequence[float] | None = None,
+               table: float = 0.0) -> list[RungPlan]:
     """The rungs of one puzzle: family by family in the template's order, the kinds of a family together while they fit in ``cap``
     bits (``first_cap`` for the first rung, whose actions are the puzzle's own moves), a kind that does not fit split by colour.
 
     ``alone`` is what the cheapest macro costs that moves a kind and nothing else. Within a family the dearest kind goes first, while
-    there is still freedom, and the one with cheap macros of its own last."""
+    there is still freedom, and the one with cheap macros of its own last.
+
+    Neighbouring rungs that fit in ``table`` bits together are one rung, "wing/corner": an exact table solves both in fewer moves,
+    and as nothing is trained for it, nothing is lost that puzzles could share."""
     alone = [0.0] * len(kinds) if alone is None else list(alone)
     out: list[RungPlan] = []
     for name in template:
@@ -155,4 +168,11 @@ def plan_rungs(kinds: Sequence[Kind], look: np.ndarray, names: Sequence[str], to
     out = [r for r in out if r.bits > 1e-9]
     if len(out) > 1 and out[0].family == "spin" and out[0].bits < 4 and out[0].bits + out[1].bits <= first_cap:
         out[1].parts += out.pop(0).parts                         # one or two lone turns are no rung of their own
-    return out
+    joined = out[:1]
+    for r in out[1:]:
+        if joined[-1].bits + r.bits <= table:
+            joined[-1].family += "/" + r.family if r.family not in joined[-1].families else ""
+            joined[-1].parts += r.parts
+        else:
+            joined.append(r)
+    return joined

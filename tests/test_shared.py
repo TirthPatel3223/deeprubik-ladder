@@ -102,7 +102,7 @@ def test_puzzle_outside_the_theory_and_the_order_of_the_rungs() -> None:
     model = build_point_model(get_puzzle("davids_gear").build())
     shared = design_shared(model, analyse(model))
     assert shared.complete and not shared.exact                  # its gears tie kinds together
-    place = [TEMPLATE.index(r.plan.family) for r in shared.rungs]
+    place = [TEMPLATE.index(f) for r in shared.rungs for f in r.plan.families]
     assert place == sorted(place)
     cfg = SharedConfig()
     assert all(r.plan.bits <= (cfg.macro_bits if i else cfg.first_bits) for i, r in enumerate(shared.rungs))

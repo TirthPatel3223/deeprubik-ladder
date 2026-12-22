@@ -26,7 +26,7 @@ from deeprubik.algebra.parity import Classes, Lattice
 from deeprubik.algebra.perm_model import PointModel
 from deeprubik.algebra.schreier import Chain, members
 from deeprubik.algebra.structure import Structure
-from deeprubik.ladder.families import TEMPLATE, RungPlan, families, plan_rungs
+from deeprubik.ladder.families import EXCEPTIONS, TEMPLATE, RungPlan, families, plan_rungs
 from deeprubik.ladder.macros import Pool, WordBall, inverse_rows, pure_macros, stabiliser_words
 from deeprubik.ladder.specs import RungSpec
 
@@ -40,6 +40,8 @@ class SharedConfig:
     ball: int = 100_000               # words in the ball
     ball_bytes: float = 2e8           # and its size at most
     pool_bytes: float = 8e8           # macros that no rung may need any more are forgotten beyond this
+    long: float = 600.0               # beyond this many moves, a ladder may take its families in another order
+    exception: float = 0.75           # if that makes its solutions this many times as long, or shorter
     rare: float = 0.1                 # a class that fewer of a learned rung's macros change than this is left to bridge words
     tied_bits: float = 4.0
 
@@ -176,8 +178,8 @@ class _Designer:
         costs = pool.cost[chosen]
         w = self.wrong(chosen, reps, starts, seen)
         support = float(w.sum(axis=1)[w.any(axis=1)].mean())
-        moves = self.length(plan, target, costs, support, len(chosen)) + sum(pool.cost[b] for b in bridges) * 0.5
-        name = plan.family + ("" if i == 0 else "") + f"-{i}"
+        moves = self.moves(plan, got, reps, starts, seen)
+        name = plan.family.replace("/", "-") + f"-{i}"
         spec = RungSpec(name, self.features(target, ends), "table" if table else "learned", action_words=self.words(chosen),
                         bits=round(plan.bits, 2), bridge_words=[list(map(int, pool.word(b))) for b in bridges] or None)
         partial = any(len(ends[k]) < self.kinds[k].n for k in ends)
@@ -190,6 +192,13 @@ class _Designer:
             self.price[k] = float(costs.mean()) / max(1.0, min(support, 3.0) - 1)
         self.advance(reps, seen)
         return SharedRung(plan, spec, spec.mode, len(spec.action_words), float(costs.mean()), support, float(moves), complete, proof)
+
+    def moves(self, plan: RungPlan, got: tuple, reps: np.ndarray, starts: np.ndarray, seen: np.ndarray) -> float:
+        """Estimated length of the rung's solution with the actions and bridge words of ``check``'s answer; half the time a bridge
+        word is not needed."""
+        w = self.wrong(got[0], reps, starts, seen)
+        support = float(w.sum(axis=1)[w.any(axis=1)].mean())
+        return self.length(plan, self.target, self.pool.cost[got[0]], support, len(got[0])) + 0.5 * sum(self.pool.cost[b] for b in got[1])
 
     def first_moves(self) -> np.ndarray:
         """The rows of the puzzle's own moves."""
@@ -689,9 +698,10 @@ ORDERS = ("dear", "cheap", "found", "back")
 
 def best_shared(model: PointModel, structure: Structure, normals: np.ndarray | None = None, cfg: SharedConfig | None = None,
                 log: Callable[[str], None] | None = None, orders: Sequence[str] = ORDERS, gain: float = 0.9) -> SharedLadder:
-    """The template's ladder in the best order of the kinds within each family. The families and their order never change; only which
-    kinds of one family come first does. The first order is the rule, another one has to make the solutions ``gain`` times as long."""
-    log, best, seen = log or (lambda text: None), None, set()
+    """The template's ladder in the best order of the kinds within each family. The first order is the rule, another one has to make
+    the solutions ``gain`` times as long. The order of the families is the same for all puzzles but the few whose solutions are
+    longer than ``cfg.long`` moves and at most ``cfg.exception`` times as long in one of ``EXCEPTIONS``."""
+    cfg, log, best, seen = cfg or SharedConfig(), log or (lambda text: None), None, set()
     for order in orders:
         try:
             new = design_shared(model, structure, normals, cfg, log, order, seen=seen,
@@ -703,6 +713,17 @@ def best_shared(model: PointModel, structure: Structure, normals: np.ndarray | N
             continue
         if best is None or (new.complete, -new.moves) > (best.complete, -best.moves * (gain if new.complete == best.complete else 1)):
             best = new
+    if best is None or not best.complete or best.moves > cfg.long:
+        usual = best
+        for name, template in EXCEPTIONS.items():
+            limit = math.inf if best is None or not best.complete else min(best.moves, cfg.exception * usual.moves)
+            try:
+                new = design_shared(model, structure, normals, cfg, log, orders[0], template, seen, limit)
+            except RuntimeError as err:
+                log(f"{name}: {err}")
+                continue
+            if new is not None and (best is None or (new.complete, -new.moves) > (best.complete, -limit)):
+                best, new.order = new, name
     if best is None:
         raise RuntimeError("no order of the kinds gives a ladder")
     return best
@@ -717,7 +738,7 @@ def design_shared(model: PointModel, structure: Structure, normals: np.ndarray |
     d = _Designer(model, structure, normals, cfg, log)
     alone = [float(d.pool.cost[d.pure[k.index][0]]) if len(d.pure.get(k.index, [])) else 1e6 for k in d.kinds]
     alone = {"dear": alone, "cheap": [-x for x in alone], "found": [-k.index for k in d.kinds], "back": [k.index for k in d.kinds]}[order]
-    plans = plan_rungs(d.kinds, d.look, d.names, d.together, cfg.first_bits, cfg.macro_bits, template, alone)
+    plans = plan_rungs(d.kinds, d.look, d.names, d.together, cfg.first_bits, cfg.macro_bits, template, alone, cfg.table_bits)
     plan_key = tuple(tuple(sorted((p.kind, tuple(sorted(p.slots))) for p in plan.parts)) for plan in plans)
     if seen is not None:                                         # tried already?
         if plan_key in seen:

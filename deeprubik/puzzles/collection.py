@@ -39,6 +39,9 @@ from deeprubik.sim.partial import PartialPuzzle
 from deeprubik.utils.paths import CORPUS, DATA, ROOT
 
 
+LOOPS_FILE = "loops.json"
+
+
 def exports_folder() -> Path:
     """Where Cube_Modeling keeps its engine exports: beside this project, or ``CUBE_MODELING_EXPORTS``."""
     return Path(os.environ.get("CUBE_MODELING_EXPORTS", ROOT.parent / "Cube_Modeling/tools/export/out/engine"))
@@ -71,14 +74,27 @@ def with_one_goal(s: SolvedShape) -> SolvedShape:
         if (perm != ident).any() and (perm.tobytes() not in entries or entries[perm.tobytes()][0] > c):
             entries[perm.tobytes()] = (c, name, word, perm)
 
+    def offer_both(c: int, name: str, word: tuple[str, ...], back: tuple[str, ...], k: int, perm: np.ndarray) -> None:
+        """A move followed by the rotation that brings the held piece back, and its inverse: the moves must contain both."""
+        offer(c, name, (*word, f"@{undo[k]}") if k else tuple(word), perm)
+        offer(c, f"{name}~", ((f"@{k}",) if k else ()) + tuple(back), np.argsort(perm).astype(np.int32))
+
     for m, perm in enumerate(held["perms"]):
-        k = int(held["rotation"][m])
-        offer(int(cost[m]), p.move_names[m], (*words[m], f"@{undo[k]}") if k else tuple(words[m]), perm)
-    for c, name, word, perm in list(entries.values()):               # the moves must contain every inverse
-        back = np.argsort(perm).astype(np.int32)
-        m = p.move_names.index(name)
-        k = int(held["rotation"][m])
-        offer(c, f"{name}~", ((f"@{k}",) if k else ()) + tuple(words[int(p.inverse[m])]), back)
+        offer_both(int(cost[m]), p.move_names[m], words[m], words[int(p.inverse[m])], int(held["rotation"][m]), perm)
+    want = Chain(images).order // held["rotations"]
+    chain = Chain(np.asarray([perm for *_, perm in entries.values()]))
+    slot, turned = held["slot"], held["images"]
+    for m in np.argsort(cost, kind="stable"):                        # moves as they look from other sides, if those are missing
+        for j in range(1, len(turned)):
+            if chain.order == want:
+                break
+            image = turned[undo[j]][images[m][turned[j]]]
+            k = next(i for i, t in enumerate(turned) if (t[slot] == image[slot]).all())
+            perm = turned[undo[k]][image]
+            if not chain.contains(perm):
+                offer_both(int(cost[m]), f"{p.move_names[m]}@{j}", (f"@{j}", *words[m], f"@{undo[j]}"),
+                           (f"@{j}", *words[int(p.inverse[m])], f"@{undo[j]}"), k, perm)
+                chain = Chain(np.asarray([perm for *_, perm in entries.values()]))
     rows = list(entries.values())
     index = {perm.tobytes(): i for i, (_, _, _, perm) in enumerate(rows)}
     inverse = np.asarray([index[np.argsort(perm).astype(np.int32).tobytes()] for _, _, _, perm in rows])
@@ -152,6 +168,8 @@ def _from_export(folder: Path, budget: int, log: Callable[[str], None]) -> Solve
         return SolvedShape(folder.name, title, app, "group", loaded.puzzle, frames, None,
                            {**note, "order_log10": round(math.log10(order), 3)})
     partial = loaded.puzzle
+    if (folder / LOOPS_FILE).exists():
+        return _from_loops(folder, title, app, note, frames, partial, budget)
     group = ball_group(partial, log=log)
     if not group["generators"]:
         raise ValueError("no loop comes back to the solved shape")
@@ -162,6 +180,55 @@ def _from_export(folder: Path, budget: int, log: Callable[[str], None]) -> Solve
                        {**note, "order_log10": round(math.log10(group["order"]), 3), "loops": group["loops_sifted"],
                         "growth": group["growth"], "last_new_loop_share": round(last, 4),
                         "loop_costs": [report["loop_cost_min"], report["loop_cost_max"]]})
+
+
+def _from_loops(folder: Path, title: str, app: str, note: dict, frames: np.ndarray, partial: PartialPuzzle, budget: int) -> SolvedShape:
+    """A puzzle whose shapes are too many for even a ball of them to have a loop: loops that the exporter looked for on the engine
+    itself (``loops.gen.ts`` of Cube_Modeling), each a permutation of the solved puzzle's stickers. The shortest are the moves,
+    and as many of the others as it takes to generate what all of them do."""
+    found = json.loads((folder / LOOPS_FILE).read_text(encoding="utf-8"))
+    places = np.asarray([[float(x) for x in p.split(",")] for p in found["places"]])[:, :6] / 10.0 ** 4
+    home = np.flatnonzero(partial.goal != partial.empty)
+    near = np.abs(places[:, None] - frames[home][None]).max(axis=2)
+    at = home[near.argmin(axis=1)]                               # the coordinate of every sticker's place
+    if near.min(axis=1).max() > 2e-3 or len(set(at.tolist())) != len(at):
+        raise ValueError(f"{LOOPS_FILE} is for other stickers than the export")
+    to = np.asarray([x["to"] for x in found["loops"]])
+    words = [tuple(x["word"]) for x in found["loops"]]
+    for t, w in zip(to.copy(), list(words)):                     # a loop backwards is the inverse, at the same cost
+        to = np.concatenate([to, np.argsort(t)[None]])
+        words.append(tuple(_undo(x) for x in reversed(w)))
+    best: dict[bytes, int] = {}
+    for i, t in enumerate(to):
+        j = best.setdefault(t.tobytes(), i)
+        if len(words[i]) < len(words[j]):
+            best[t.tobytes()] = i
+    keep = np.asarray(list(best.values()))
+    to, words = to[keep], [words[i] for i in keep]
+    index = {t.tobytes(): i for i, t in enumerate(to)}
+    cost = np.asarray([len(w) for w in words])
+    whole = Chain(to.astype(np.int32))
+    order = np.argsort(cost, kind="stable")
+    chosen = list(order[:budget])
+    while (chain := Chain(to[chosen].astype(np.int32))).order != whole.order:
+        rest = order[~members(chain, to[order].astype(np.int32))]
+        chosen.append(rest[0])
+    chosen = list(dict.fromkeys(j for i in chosen for j in (int(i), index[np.argsort(to[i]).tobytes()])))
+    rows, tables = [words[i] for i in chosen], np.argsort(to[chosen], axis=1)      # a place's new sticker is the one that went there
+    inverse = np.asarray([chosen.index(index[np.argsort(to[i]).tobytes()]) for i in chosen])
+    width = len(at)
+    puzzle = GatherPuzzle(name=f"{folder.name}-home", move_names=tuple(f"l{i}" for i in range(len(rows))),
+                          idx=tables.astype(np.intp), add=np.zeros((len(rows), width), dtype=partial.goal.dtype),
+                          modulus=np.full(width, int(partial.goal.max()) + 1), goal=partial.goal[at], inverse=inverse,
+                          cost=np.asarray([len(w) for w in rows]))
+    return SolvedShape(folder.name, title, app, "loops", puzzle, frames[at], rows,
+                       {**note, "order_log10": round(math.log10(whole.order), 3), "loops": len(found["loops"]),
+                        "loop_costs": [int(min(map(len, rows))), int(max(map(len, rows)))]})
+
+
+def _undo(token: str) -> str:
+    return token[:-1] if token.endswith("'") else token[:-1] + "-" if token.endswith("+") else \
+        token[:-1] + "+" if token.endswith("-") else token + "'"
 
 
 def _from_entry(name: str, route: str, app: str = "") -> SolvedShape:
