@@ -104,6 +104,10 @@ The certificate (`python -m deeprubik certify <puzzle folder>`, `deeprubik/ladde
 number of states every rung reaches, multiplied over the rungs, must be exactly the number of states of the puzzle. It is what found
 the error with the exchanges in the first version of the proof above.
 
+On 2026-12-22 it agreed on every ladder it finished, 149 of 154. It did not finish, in 10 to 35 minutes, on time-machine, gigaminx,
+teraminx and mf8-sunminx, and was not tried on petaminx. Those five rest on the first proof alone. Their groups are cores and
+classes, where the proof counts unseen exchanges with the parities; the error was in the direct proof for the other puzzles.
+
 `shared.json` beside each design holds the proof of every rung, and `design.log` the search.
 
 ## 5. What is not known
