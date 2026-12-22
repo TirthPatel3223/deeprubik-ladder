@@ -7,7 +7,9 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from deeprubik.ladder.certify import StateCheck, certify_ladder
+from deeprubik.algebra.schreier import Chain
+from deeprubik.ladder import certify
+from deeprubik.ladder.certify import LabelChain, StateCheck, certify_ladder
 from deeprubik.ladder.ladder import Ladder
 from deeprubik.ladder.quotient import ActionSet, Quotient
 from deeprubik.ladder.reach import ReachGroup
@@ -188,3 +190,30 @@ def test_state_check_rejects_impossible_patterns(toy) -> None:
     bad[p[0]], bad[p[1]] = puzzle.goal[p[1]], puzzle.goal[p[0]]        # a mirror-image corner
     assert check.check(bad).legal is False
     assert check.check(puzzle.goal[:-1]).legal is False
+
+
+def test_a_chain_knows_its_elements(toy) -> None:
+    _, model, st = toy
+    chain = LabelChain(model, st)
+    rng = np.random.default_rng(0)
+    for _ in range(20):
+        g = np.arange(model.n)
+        for m in rng.integers(0, len(model.gens), 30):
+            g = np.asarray(model.gens[m])[g]
+        assert chain.holds(g)
+        other = g.copy()
+        other[[0, 1]] = other[[1, 0]]                            # two stickers of a corner change places
+        assert not chain.holds(other)
+
+
+def test_an_exchange_outside_the_group_is_refused(toy, monkeypatch) -> None:
+    """The certificate takes the exchanges of look-alikes from the designer's code, but not on trust."""
+    _, model, st = toy
+    chain, anything = LabelChain(model, st), np.ones((model.n, model.n), dtype=bool)
+    assert certify._count_exchanges(chain, anything, None, _quiet) is not None
+    a, b = next((a, b) for a in range(model.n) for b in range(a) if model.visible[a] == model.visible[b])
+    swap = np.arange(model.n, dtype=np.int32)
+    swap[[a, b]] = b, a                                          # nobody sees it, and no turn does it
+    monkeypatch.setattr(certify, "unseen_subgroup", lambda *_: Chain(swap[None]))
+    with pytest.raises(ArithmeticError):
+        certify._count_exchanges(chain, anything, None, _quiet)

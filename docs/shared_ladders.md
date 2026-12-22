@@ -6,10 +6,15 @@ purpose is to train teachers whose tasks are alike, for one network that general
     python -m deeprubik collect                                   # every puzzle in one form (data/collection)
     python -m deeprubik shared                                    # design the ladders (data/auto/<puzzle>/shared_r7)
     python -m deeprubik shared --report docs/shared_ladders_catalogue.md
+    python -m deeprubik shared --certify                          # prove them a second time (certificate.json beside each)
     python -m deeprubik auto <puzzle> --ladder shared             # build and train one
 
 The ladders themselves are listed in [shared_ladders_catalogue.md](shared_ladders_catalogue.md), which the program writes. Nothing
-here has been trained: lengths are estimates, completeness is proven.
+here has been trained: lengths are estimates, completeness is proven for the states of the solved shape (sections 4 and 5).
+
+One puzzle of Cube_Modeling has no ladder, the LanLan Sunflower Cube: no loop that comes back to its solved shape has been found, in a
+ball of shapes or on the engine. `megaminx` in the collection is the Megaminx with the wide turns its app no longer has;
+`megaminx-faces` is the puzzle as it is now.
 
 ## Why the old designs could not be shared
 
@@ -22,8 +27,12 @@ turns this round: the rungs are given, and only their macros are searched for.
 `deeprubik/puzzles/collection.py` brings each puzzle to the states of its solved shape, a permutation group on sticker positions with
 the centre and normal of every sticker. For a puzzle that changes shape the moves are *loops*, words that leave the solved shape and
 come back. They come from the complete shape graph, from a ball of shapes around home, or, where shapes are too many, from a
-search on the 3D engine itself (`tools/export/engine/loops.gen.ts` in Cube_Modeling). For the last two it is evidence and not proof
-that the loops generate everything the puzzle can do; the file's `report` says how strong it is.
+search on the 3D engine itself (`tools/export/engine/loops.gen.ts` in Cube_Modeling, on its branch `engine-adapters-minx`, which is not
+merged). For the last two it is evidence and not proof that the loops generate everything the puzzle can do (section 4).
+
+**The ladder of a puzzle that changes shape solves the states of its solved shape.** 96 of the 154 puzzles change shape. A scramble of
+one of them needs its shape restored first, by the complete shape graph or by a shape network as on the Curvy Copter Plus and the
+Skewby Copter Plus. No such network has been trained for the others.
 
 If the moves can turn the whole puzzle, one piece is held still (`whole_turns.py`), so that there is one goal.
 
@@ -73,8 +82,17 @@ A rung needs macros that leave the earlier rungs looking solved. They are looked
 3. Schreier's generators, by Minkwitz's method, as the last resort: long words, but certain to be enough.
 
 **Spread and mixing.** The cheapest macros are often all close to each other, and random walks then need very long to mix the rest. That
-matters because the training states are such walks: a 5x5x5 rung that mixed in 151 actions was never learned, the rungs that trained
-mixed in 7 to 24, and one in 114. So part of a rung's macros is chosen for the places that the others disturb least, and if the
+matters because the training states are such walks. What has been trained so far (42 finished rungs) says how much:
+
+| Rungs | Mixed in | |
+|---|---|---|
+| macros, trained | 5 to 30, and 52, 94 and 114 | the last two with 49 and 128 macros |
+| macros, not learned | 151 | the 5x5x5 edges and wings together, 2^119 states, 301 macros |
+| macros, got lost | 2 | the Skewby, 198 macros that disturb many places each |
+| 4 to 24 single moves, trained | 10 to 204 | the subgroup rungs of the Megaminx |
+
+So slow mixing alone does not stop a rung of a few single moves. The target of 40 is for rungs of macros, where the one failure had
+size and mixing against it at once and cannot tell the two apart; it is a precaution, not a limit that was measured. Part of a rung's macros is chosen for the places that the others disturb least, and if the
 walks still need more than 40 actions, macros are added that do most to the slowest mode of the walk (an eigenvector of one
 sticker's walk over the places). It also made most solutions shorter, by 13% on the 6x6x6.
 
@@ -100,21 +118,87 @@ unseen. On a puzzle that ties its kinds together this can leave a later kind odd
 its corners in a position that no macro of the corner rung can solve. The proof counts these exchanges
 (`deeprubik/algebra/exchanges.py`), and that is why wings and corners are one rung there.
 
-The certificate (`python -m deeprubik certify <puzzle folder>`, `deeprubik/ladder/certify.py`) is a second proof that shares little with the first: the
-number of states every rung reaches, multiplied over the rungs, must be exactly the number of states of the puzzle. It is what found
-the error with the exchanges in the first version of the proof above.
+The certificate (`python -m deeprubik shared --certify`, `deeprubik/ladder/certify.py`) is a second proof by another argument: the number of
+states every rung reaches, multiplied over the rungs, must be exactly the number of states of the puzzle. It found the error with
+the exchanges in the first version of the proof above. One step is not its own: it takes the exchanges of look-alikes from the same
+code as the designer (`exchanges.py`, `kinds.py`). So it tests every one of them, that nobody can see it and that the puzzle's group
+contains it, with another algorithm for the group (sympy's). Then a mistake in the shared code can make it fail to prove a ladder, but
+not prove a wrong one. `certificate.json` beside a design
+carries the hash of the `ladder.json` it is for, and the catalogue counts it only while that is the same.
 
-On 2026-12-22 it agreed on every ladder it finished, 149 of 154. It did not finish, in 10 to 35 minutes, on time-machine, gigaminx,
-teraminx and mf8-sunminx, and was not tried on petaminx. Those five rest on the first proof alone. Their groups are cores and
-classes, where the proof counts unseen exchanges with the parities; the error was in the direct proof for the other puzzles.
+It has not been finished on time-machine, gigaminx, teraminx and mf8-sunminx (10 to 35 minutes were not enough), and was not tried on
+petaminx. Those five rest on the first proof alone. Their groups are cores and classes, where the proof counts unseen exchanges
+with the parities; the error was in the direct proof for the other puzzles.
+
+**Both proofs are about the group that was found.** On a puzzle without shapes, or with a complete shape graph, that is the puzzle's
+own. On the others more loops might add to it:
+
+- where the group is all the cores and their classes ("cores" in the catalogue), a missing loop can only add a parity or a turn sum,
+  or exchange pieces of kinds that were found apart. States with that parity would then not be covered, and nothing else is at stake;
+- on four, dayan-shuangfeiyan, mf8-deceth-cube and the Meilong Skewb Mixup 2 and 3 ("found"), there is no such limit;
+- a sign that something may be missing is that the group still grew late in the list of loops: after 60% of them or more on
+  mfjs-meilong-skewb-mixup-3, mf8-quantum-cube-v1, v2 and v3, mf8-sun-cube-bandaged, 4x4x3-mixup-plus, cuboid-3x5x7-extended,
+  dayan-shuangfeiyan and cuboid-3x3x5-trio. Those deserve a larger ball before anything is trained on them.
+  `last_new_loop_share` in data/collection/index.json has it for every puzzle.
 
 `shared.json` beside each design holds the proof of every rung, and `design.log` the search.
 
-## 5. What is not known
+## 5. Playing the ladders
+
+**Bridge words and early parities** are played by an exact test on the state that enters a rung, never by a network. The ladder solver
+does it, the autopilot tests a rung on states after it, and so does the search over the whole puzzle with one network
+(`WholePuzzle.entry_word`, `PhasedDynamics.entering`): a child that enters a phase is replaced by the state after the phase's word,
+and the word's moves are added to its cost, in the search and in the teacher's labels alike. Without it such a search would hand a
+network states its actions cannot solve, half of them or more on 20 puzzles.
+
+**One network for all.** `python -m deeprubik train tokens 4x4-mixup,maltese:shared,...` takes any puzzle of the collection whose shared ladder
+is trained. Every sticker has a place and a direction there, and every move that is one rigid turn has its axis; a loop of many turns has
+none. curvy_copter_home, curvy_copter_plus_home and skewby_copter_plus_home have no places yet, because their models export
+orientations only, and are refused.
+
+## 6. What it costs
+
+**Length.** Shared rungs are not the shortest. Against the solvers that are trained already (their measured means, the estimate of the
+shared ladder, both in the puzzle's own count):
+
+| Puzzle | Trained | Shared, estimated |
+|---|---|---|
+| Megaminx | 106 (subgroup rungs, some above 2^64); 124 with all under 2^64 | 205 |
+| Tangram Extreme | 97.5 | 171 |
+| Maltese (quarter turns) | 406 | 538 |
+| David's Gear | 63 | 80 |
+| 5x5x5 | 237 | 273 |
+| 3x3x3 | 59 | 55 |
+| Skewby Copter Plus | 636 | 731 |
+
+An estimate adds the rungs up and knows no cancellation, so part of this is not real: the seven rungs of the trained Skewby ladder
+add up to 1289 moves, and its solutions take 636. On the Megaminx and the Tangram the difference is in the design: subgroup rungs
+move whole faces cheaply, and one rung for four kinds of piece on the Tangram costs less than two. They are kept as they are, since a
+rung that no other puzzle has is what these ladders are there to avoid. For the shortest solver of one puzzle its own ladder
+is better.
+
+**Training.** The rungs trained so far took 41 minutes in the median and 49 on average (laptop GPU). At that rate the 450 learned
+rungs are 300 to 370 hours; 125 of the 450 are of petaminx, teraminx, gigaminx and mf8-sunminx alone. So a pilot first: five types,
+
+| Type | Puzzles of the pilot that have it |
+|---|---|
+| 12 edges that turn, 2^41 | pg_3x3x3, pg_5x5x5, 3x3-mixup, 3x3-mixup-plus (after a bridge word on the last two) |
+| 24 wings, 2^39 and 2^40 | pg_4x4x4, pg_5x5x5, 4x4-mixup |
+| 24 centres of 6 colours, 2^52 | pg_4x4x4, pg_5x5x5, 4x4-mixup, 3x3-mixup-plus, lanlan-master-clover-cube, mfjs-meilong-skewb-mixup-1 |
+| 8 corners that turn, 2^28 | pg_3x3x3, pg_5x5x5 |
+
+are all there is to learn on those eight puzzles: 21 rungs, about 15 hours. mf8-grilles-2 and limcube-skewby-copter-extreme have only rungs
+of these types too and can be kept back to test on.
+
+## 7. What is not known
 
 - **Lengths are estimates**, but for tables of up to about 350,000 states, whose average is looked up. They count the macros
   needed to tell the states apart and to put the wrong pieces right, times their mean cost. A trained network prefers cheap
   macros, and may do better; a poorly trained one will do worse.
+- **What "shared" is worth.** The catalogue counts a rung as shared when the pieces and the number of arrangements are the same. The
+  macros, the geometry and what is solved before still differ, and many of the puzzles are near relatives. Its table of stricter
+  counts says how much is left: 270 of the 450 learned rungs with the same families solved before, 202 of them on another app's
+  puzzle.
 - **Nothing was trained.** Mixing and size are mostly inside the range that has trained before, which is no guarantee. Outside
   it: the Sunminx (a rung that mixes in 233 actions), Petaminx (107), Teraminx (96), mf8-sun-cube (89), Bagua (61) and Gigaminx (58) in mixing, and the
   tied rungs of geared-mixup (2^103 states) and the Maltese (2^99.5) in size.

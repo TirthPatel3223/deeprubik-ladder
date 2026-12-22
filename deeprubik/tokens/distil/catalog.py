@@ -7,6 +7,7 @@ from pathlib import Path
 
 import torch
 
+from deeprubik.puzzles.registry import find_ladder
 from deeprubik.tokens.tasks import DistilTask, Log, distil_task
 from deeprubik.utils.paths import DATA
 from deeprubik.whole.sources import PuzzleSource, TileSource
@@ -55,13 +56,25 @@ SETS = {
 }
 
 
+def lesson(name: str) -> Lesson:
+    """A puzzle of ``LESSONS``, or any puzzle of the collection with its shared ladder (docs/shared_ladders.md) for a teacher,
+    once that is trained: ``4x4-mixup``, or ``maltese:shared`` where the plain name is another lesson."""
+    if name in LESSONS:
+        return LESSONS[name]
+    try:
+        choice = find_ladder(name)
+    except (KeyError, FileNotFoundError) as err:
+        raise ValueError(f"unknown puzzle {name!r}: {err.args[0]}; the lessons are {', '.join(LESSONS)} and every puzzle of the "
+                         f"collection that has a shared ladder, the sets {', '.join(SETS)}") from None
+    return Lesson(lambda: PuzzleSource.of(choice))
+
+
 def lesson_names(text: str) -> list[str]:
     """A comma-separated list of puzzles and sets, each puzzle once."""
     names: list[str] = []
     for part in [p.strip() for p in text.split(",") if p.strip()]:
         for name in SETS.get(part, [part]):
-            if name not in LESSONS:
-                raise ValueError(f"unknown puzzle {name!r}; known: {', '.join(LESSONS)}, or the sets {', '.join(SETS)}")
+            lesson(name)                                         # raises for one that is not known
             if name not in names:
                 names.append(name)
     return names

@@ -60,7 +60,8 @@ class DistilLoss:
             else:
                 pick = torch.multinomial(legal.float(), 1).reshape(-1)
             actions[some] = env.phase_actions[k][pick]
-        kids = env.step(parents, actions)
+        kids, entry = env.enter(env.step(parents, actions), to_device(phase, device))
+        v = v - entry                                            # a label counts the words of the phase a child enters
         if random.size:
             some = to_device(random, device)
             with torch.no_grad():

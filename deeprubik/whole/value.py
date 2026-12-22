@@ -211,8 +211,9 @@ class WholeUpdater(Updater):
                 n = rows.shape[0]
                 if n == 0:
                     continue
-                kids = env.children(states[rows], k).reshape(n * n_act, -1)
-                q = env.phase_costs[k][None, :] + self.values(kids, net if chooser is None else chooser).reshape(n, n_act)
+                kids, entry = env.enter(env.children(states[rows], k).reshape(n * n_act, -1), k)
+                cost = (env.phase_costs[k].repeat(n) + entry).reshape(n, n_act)
+                q = cost + self.values(kids, net if chooser is None else chooser).reshape(n, n_act)
                 legal = env.legal(states[rows], k)
                 if legal is not None:
                     q = torch.where(legal, q, torch.full_like(q, float("inf")))
@@ -222,7 +223,7 @@ class WholeUpdater(Updater):
                     continue
                 action = best.indices
                 child = kids.reshape(n, n_act, -1)[torch.arange(n, device=env.device), action]
-                other = env.phase_costs[k][action] + self.values(child, net)
+                other = cost[torch.arange(n, device=env.device), action] + self.values(child, net)
                 w = cfg.cross_weight
                 out[rows] = other if w >= 1.0 else w * other + (1.0 - w) * best.values
         return out

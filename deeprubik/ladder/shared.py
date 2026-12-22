@@ -53,8 +53,8 @@ class SharedConfig:
     tied_bits: float = 4.0
     exact_bits: float = 18.4          # the solutions of tables up to this size are not estimated but looked up
     settle_from: float = 3.0          # dear words for a parity are looked for earlier in the ladder if they cost more on average
-    mixing: int = 40                  # random macros after which a learned rung should be mixed: rungs that trained took 7 to 24,
-    least_mixing: int = 7             # one that never did 151, and rungs that mix in 2 got lost
+    mixing: int = 40                  # random macros after which a learned rung should be mixed: most that trained took 5 to 30,
+    least_mixing: int = 7             # a few 52 to 114, one that never did 151, and a rung that mixes in 2 got lost
 
 
 @dataclass

@@ -2,13 +2,23 @@
 from __future__ import annotations
 
 from abc import abstractmethod
+from typing import NamedTuple
 
+import numpy as np
 import torch
 
 from deeprubik.base.env import Env, Expansion
 from deeprubik.ladder.rung_env import RungEnv
 from deeprubik.sim.legality import TorchLegality
 from deeprubik.whole.puzzle import WholePuzzle
+
+
+class Entered(NamedTuple):
+    """States after the words that the phases they enter start with (``WholePuzzle.entry_word``)."""
+    states: torch.Tensor
+    cost: torch.Tensor                           # (N,) of those words; infinite for a state no word helps
+    word: torch.Tensor                           # (N,) index in ``words``
+    words: list[tuple[int, ...]]                 # the first one is (), no word
 
 
 class PhasedDynamics(Env):
@@ -55,6 +65,63 @@ class PhasedDynamics(Env):
         first = torch.argmax(wrong.to(torch.int32), dim=1)
         return torch.where(wrong.any(1), first, torch.full_like(first, self.K))
 
+    # -- entering a phase --------------------------------------------------------------------------------------------
+    def entering(self, states: torch.Tensor, came_from: int | torch.Tensor) -> Entered | None:
+        """``states``, one action after states of phase ``came_from`` (-1: the start of a search), after the words their new
+        phases start with. None when no state needs one. Under a mask looser than ``rung`` an action can also undo such a word
+        within a phase, and then every state of it is tested."""
+        entries = self.wp.entries
+        if not entries or states.shape[0] == 0:
+            return None
+        phase = self.phase(states)
+        tested = torch.zeros(self.K + 1, dtype=torch.bool, device=self.device)
+        tested[list(entries)] = True
+        rows = tested[phase]
+        if self.wp.mask == "rung":
+            rows &= phase > came_from
+        rows = torch.nonzero(rows).reshape(-1)
+        words, index = [()], {(): 0}
+        cost = torch.zeros(states.shape[0], device=self.device)
+        word = torch.zeros(states.shape[0], dtype=torch.long, device=self.device)
+        while rows.numel():
+            now = phase[rows]
+            vecs = states[rows, :self.n_slots].cpu().numpy()
+            plans = [self.wp.entry_word(k, vec) for k, vec in zip(now.tolist(), vecs)]
+            lost = np.array([plan is None for plan in plans])
+            if lost.any():
+                cost[rows[torch.as_tensor(lost, device=self.device)]] = float("inf")
+            groups: dict[tuple[int, ...], list[int]] = {}
+            for i, plan in enumerate(plans):
+                if plan:
+                    groups.setdefault(plan, []).append(i)
+            if not groups:
+                break
+            changed = []
+            states = states.clone()
+            for plan, members in groups.items():
+                some = rows[torch.as_tensor(members, device=self.device)]
+                for a in plan:
+                    states[some] = self.step(states[some], torch.full_like(some, a))
+                    cost[some] += self.costs[a]
+                for before in torch.unique(word[some]).tolist():      # more than one phase can be entered at once
+                    joined = words[before] + plan
+                    if joined not in index:
+                        index[joined] = len(words)
+                        words.append(joined)
+                    word[some[word[some] == before]] = index[joined]
+                changed.append(some)
+            rows = torch.cat(changed)                            # a word can finish its phase by chance, and enter the next
+            after = self.phase(states[rows])
+            on = tested[after] & (after > phase[rows])
+            phase[rows] = after
+            rows = rows[on]
+        return None if len(words) == 1 and not bool(torch.isinf(cost).any()) else Entered(states, cost, word, words)
+
+    def enter(self, states: torch.Tensor, came_from: int | torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | float]:
+        """``entering`` for whoever only values the states: them, and the cost to add to their values."""
+        entered = self.entering(states, came_from)
+        return (states, 0.0) if entered is None else (entered.states, entered.cost)
+
     # -- as any other environment ------------------------------------------------------------------------------------
     def moves(self, states: torch.Tensor) -> torch.Tensor:
         """(N, A) each action itself where the state's phase allows it, -1 elsewhere."""
@@ -73,6 +140,8 @@ class PhasedDynamics(Env):
         return out
 
     def expand(self, states: torch.Tensor) -> Expansion:
+        if self.wp.entries:
+            raise NotImplementedError("this puzzle's phases start with words (WholePuzzle.entries): search it with beam_phased")
         if any(p.penalty is not None for p in self.wp.phases):
             raise NotImplementedError("an off-rung penalty makes an action's cost depend on the phase: use children()")
         rows, actions = torch.nonzero(self.moves(states) >= 0, as_tuple=True)

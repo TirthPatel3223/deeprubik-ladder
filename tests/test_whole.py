@@ -4,6 +4,8 @@ The toy's two rungs (place the corners, then twist them) give a whole state of 1
 states, few enough to compute the exact cost-to-go under the per-rung mask for every one of them."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 import torch
@@ -12,9 +14,12 @@ from deeprubik.base.checkpoint import load_checkpoint
 from deeprubik.base.trainer import TrainerConfig
 from deeprubik.factories import search_factory
 from deeprubik.ladder.ladder import Ladder
+from deeprubik.ladder.reach import Bridger
 from deeprubik.nnets.resnet_fc import ResnetConfig, evaluate
 from deeprubik.pathfinding.beam import beam_search
+from deeprubik.puzzles.registry import get_puzzle
 from deeprubik.puzzles.toy.two_face_corners import LADDER, STATE_COUNT
+from deeprubik.tokens.tasks import paired_env
 from deeprubik.whole.env import PhasedEnv
 from deeprubik.whole.ladder_teacher import LadderTeacher
 from deeprubik.whole.puzzle import WholePuzzle
@@ -458,3 +463,107 @@ def test_the_whole_puzzle_is_an_environment_like_any_other(toy_ladder, mask) -> 
         for a in found.moves:
             x = env.step(x, torch.tensor([a], device=env.device))
         assert bool(env.is_goal(x)[0])
+
+
+# -- rungs that start with a word -------------------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def bridged(toy):
+    """The toy's second rung with actions that leave its first corner's twist alone, and a bridge word that turns it."""
+    puzzle, model, st = toy
+    plain = Ladder(model, st, LADDER, mitm_radius=4, log=_quiet).build().rungs[1]
+    changed = plain.quotient.step_all(plain.quotient.goal[None])[0][:, 0] != plain.quotient.goal[0]
+    words = [tuple(int(m) for m in w) for w in plain.actions.words]
+    spec = replace(LADDER[1], action_words=[list(w) for w, c in zip(words, changed) if not c])
+    ladder = Ladder(model, st, [LADDER[0], spec], mitm_radius=4, log=_quiet).build()
+    # a rung with a table has no bridger of its own: it is here for the exact values
+    ladder.rungs[1].bridger = Bridger(model, ladder.rungs[1].quotient, ladder.alg, [words[int(np.argmax(changed))]])
+    return PuzzleSource("bridged toy", "test", puzzle, ladder)
+
+
+def test_entry_words_are_no_choice_of_the_search(bridged) -> None:
+    wp = bridged.wp
+    assert list(wp.entries) == [1]
+    word = {a for e in wp.entries[1] for a in e.actions}
+    assert not any(word & set(p.actions.tolist()) for p in wp.phases)
+    for mask in ("progress", "none"):
+        loose = WholePuzzle(bridged.ladder, mask=mask)
+        assert not any(set(loose.entries[1][0].actions) & set(p.actions.tolist()) for p in loose.phases)
+
+
+@pytest.mark.parametrize("mask", ["rung", "progress"])
+def test_a_search_plays_the_words_its_phases_start_with(bridged, mask) -> None:
+    """Every state is solved, though the second rung's own actions reach only a third of those it can be handed."""
+    source = PuzzleSource("bridged toy", "test", bridged.puzzle, bridged.ladder, mask=mask)
+    env = PhasedEnv(source.wp, DEVICE)
+    teacher = LadderTeacher(source.ladder, env, PhaseSampler(env, WholeConfig(**WALKS), _quiet), n_mixed=200, log=_quiet)
+    rng = np.random.default_rng(5)
+    entry = set(source.wp.entries[1][0].actions)
+    bridges = 0
+    for i in range(24):
+        state = source.puzzle.goal
+        while source.wp.phase_of(source.wp.project(source.ladder.structure.decode(state)))[0] != i % 2:
+            state = source.puzzle.apply_word(source.puzzle.goal, rng.integers(0, 4, 60).tolist()) if i % 2 == 0 else \
+                _twisted(source, rng)
+        vec = source.wp.project(source.ladder.structure.decode(state))
+        start = torch.as_tensor(vec, dtype=torch.uint8, device=env.device)
+        found = phased_beam_search(env, teacher.value, start, width=256, max_steps=60)
+        assert found is not None and source.check(state, found.moves) > 0          # replayed on the simulator
+        assert sum(float(source.wp.actions.costs[a]) for a in found.moves) == pytest.approx(found.cost)
+        bridges += bool(entry & set(found.moves))
+    assert bridges >= 4
+
+
+def _twisted(source: PuzzleSource, rng: np.random.Generator) -> np.ndarray:
+    """A random state whose corners are home, twisted by the words of an unrestricted ladder."""
+    puzzle = source.puzzle
+    state = puzzle.apply_word(puzzle.goal, rng.integers(0, 4, 60).tolist())
+    lab = source.ladder.structure.decode(state)
+    _, words, _ = source.ladder.descend(lab, upto=1)
+    for w in words:
+        state = puzzle.apply_word(state, list(w))
+    return state
+
+
+def test_a_teacher_counts_the_entry_words(bridged) -> None:
+    """A child that enters a phase on the wrong side is valued after its bridge, whose cost is added."""
+    env = PhasedEnv(bridged.wp, DEVICE)
+    teacher = LadderTeacher(bridged.ladder, env, PhaseSampler(env, WholeConfig(**WALKS), _quiet), n_mixed=200, log=_quiet)
+    rng = np.random.default_rng(6)
+    states = []
+    while len(states) < 1500:
+        vec = bridged.wp.project(bridged.ladder.structure.decode(
+            bridged.puzzle.apply_word(bridged.puzzle.goal, rng.integers(0, 4, 41).tolist())))
+        if bridged.wp.phase_of(vec)[0] == 0:
+            states.append(vec)
+    parents = torch.as_tensor(np.array(states), dtype=torch.uint8, device=env.device)
+    raw = env.children(parents, 0).reshape(-1, env.n_slots)
+    entered = env.entering(raw, 0)
+    assert entered is not None and bool((entered.word > 0).any()) and bool(torch.isfinite(entered.cost).all())
+    teacher.misses = 0
+    kids, q = teacher.child_values(parents, 0)
+    assert teacher.misses == 0                                   # every state it values is one the rung's table knows
+    assert torch.equal(kids.reshape(-1, env.n_slots), entered.states)
+    want = env.phase_costs[0].repeat(len(parents)) + entered.cost + teacher.value(entered.states)
+    assert torch.allclose(q.reshape(-1), want)
+    assert env.entering(entered.states, 0) is None               # and none needs a second word
+
+
+@pytest.mark.parametrize("pieces", [False, True])
+def test_a_token_environment_enters_phases_alike(bridged, pieces) -> None:
+    """Its states also hold the stickers and the pieces, which have to move with the word."""
+    source = PuzzleSource("bridged toy", "test", bridged.puzzle, bridged.ladder, get_puzzle("toy").placement())
+    plain, paired = PhasedEnv(source.wp, DEVICE), paired_env(source, DEVICE, pieces)
+    rng, visible = np.random.default_rng(8), []
+    while len(visible) < 30:
+        visible.append(_twisted(source, rng))
+    states = torch.stack([paired.from_visible(v) for v in visible])
+    vecs = torch.as_tensor(np.array([source.wp.project(source.ladder.structure.decode(v)) for v in visible]),
+                           dtype=torch.uint8, device=plain.device)
+    a, b = plain.entering(vecs, 0), paired.entering(states, 0)
+    assert a is not None and b is not None and torch.equal(a.cost, b.cost)
+    assert torch.equal(paired.features(b.states), a.states)
+    for i, v in enumerate(visible):                              # the stickers are where the simulator puts them
+        after = source.puzzle.apply_word(v, [m for x in b.words[int(b.word[i])] for m in source.wp.actions.words[x]])
+        assert torch.equal(b.states[i], paired.from_visible(after))
+

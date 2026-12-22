@@ -43,7 +43,8 @@ def label(env: PairedEnv, teacher: ValueFn, states: torch.Tensor, children: int 
         qs = []
         for some in rows.split(max(1, children // n_act)):
             kids = env.children(states[some], k)
-            q = env.phase_costs[k][None, :] + teacher(kids.reshape(-1, kids.shape[-1])).reshape(some.numel(), n_act)
+            flat, entry = env.enter(kids.reshape(-1, kids.shape[-1]), k)
+            q = env.phase_costs[k][None, :] + (teacher(flat) + entry).reshape(some.numel(), n_act)
             legal = env.legal(states[some], k)
             qs.append(q if legal is None else torch.where(legal, q, torch.full_like(q, float("inf"))))
         out[k] = Labels(states[rows], v[rows], torch.cat(qs))
@@ -183,13 +184,13 @@ class Frontier(NamedTuple):
 
 
 def random_children(env: PairedEnv, states: torch.Tensor, k: int) -> torch.Tensor:
-    """One random possible child of each state of phase k."""
+    """One random possible child of each state of phase k, as a search goes on from it."""
     legal = env.legal(states, k)
     if legal is None:
         action = torch.randint(0, env.phase_actions[k].shape[0], (states.shape[0],), device=states.device)
     else:
         action = torch.multinomial(legal.float(), 1).reshape(-1)
-    return env.step(states, env.phase_actions[k][action])
+    return env.enter(env.step(states, env.phase_actions[k][action]), k)[0]
 
 
 def frontier_states(env: PairedEnv, value: ValueFn, starts: Sequence[torch.Tensor], cfg: PhasedBeamConfig, max_steps: int,

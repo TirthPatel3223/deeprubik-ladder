@@ -123,13 +123,15 @@ class LadderTeacher:
 
     @torch.no_grad()
     def child_values(self, parents: torch.Tensor, k: int, chunk: int = 2048) -> tuple[torch.Tensor, torch.Tensor]:
-        """For parents in phase k: their children (n, A_k, S) and cost + V_T(child) (n, A_k)."""
+        """For parents in phase k: their children (n, A_k, S), after the words of the phases they enter, and cost + V_T(child)
+        (n, A_k), which counts those words."""
         kids, q = [], []
         cost = self.env.phase_costs[k][None, :]
         for i in range(0, parents.shape[0], chunk):
             c = self.env.children(parents[i:i + chunk, :self.env.n_slots], k)
-            kids.append(c)
-            q.append(cost + self.value(c.reshape(-1, c.shape[-1])).reshape(c.shape[0], -1))
+            flat, entry = self.env.enter(c.reshape(-1, c.shape[-1]), k)
+            kids.append(flat.reshape(c.shape))
+            q.append(cost + (self.value(flat) + entry).reshape(c.shape[0], -1))
         n_act = self.env.phase_actions[k].shape[0]
         if not kids:
             return (torch.empty((0, n_act, self.env.n_slots), dtype=torch.uint8, device=parents.device),

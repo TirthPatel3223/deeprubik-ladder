@@ -21,7 +21,7 @@ from deeprubik.puzzles.curvy import oracle as curvy
 from deeprubik.puzzles.curvy.scrambles import load_scrambles
 from deeprubik.puzzles.registry import open_puzzle
 from deeprubik.puzzles.skewby import oracle as skewby
-from deeprubik.tokens.distil.catalog import LESSONS, lesson_names
+from deeprubik.tokens.distil.catalog import lesson, lesson_names
 from deeprubik.utils.paths import DATA
 from deeprubik.whole.teacher_check import MAX_DEPTH, MIN_DEPTH, N_STATES, verify
 
@@ -167,7 +167,7 @@ class CheckTeachers(Command):
         prints: dict[str, str | None] = {}
         for name in names if args.build else []:
             try:
-                prints[name] = LESSONS[name].task().teacher_fingerprint
+                prints[name] = lesson(name).task().teacher_fingerprint
             except Exception as err:                       # one that is not trained yet cannot be loaded
                 print(f"  {name}: cannot be loaded ({type(err).__name__}: {err})")
                 prints[name] = "cannot be loaded"

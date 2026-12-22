@@ -96,6 +96,8 @@ def learning_task(source: PuzzleSource, device: str | torch.device | None = None
                   pieces: bool = False, log: Log = _silent) -> Task:
     """A task without a teacher. A potential that needs the rungs' mean costs takes the measured ones, or those of the ladder's
     exact tables; by default it is ``gated`` where they are known, and there is none otherwise (it is only a head start)."""
+    if source.wp.entries:
+        raise NotImplementedError(f"{source.name}: its rungs start with bridge words, which training without a teacher ignores")
     costs = source.mean_costs()
     cfg = cfg or TaskConfig(baseline="gated" if costs else "none")
     if cfg.baseline != "none" and not cfg.rung_costs:

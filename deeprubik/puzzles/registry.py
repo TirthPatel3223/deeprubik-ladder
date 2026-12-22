@@ -25,7 +25,7 @@ from pathlib import Path
 from deeprubik.algebra.notation import Notation, PartialNotation, PlainNotation, face_turns, steps, turns
 from deeprubik.algebra.words import WordAlgebra
 from deeprubik.io.engine import load_engine
-from deeprubik.io.geometry import Placement, compile_geometry, load_geometry
+from deeprubik.io.geometry import Placement, compile_geometry, load_geometry, rigid_axes
 from deeprubik.io.tables import load_geometry_puzzle, load_tables
 from deeprubik.ladder.ladder import Ladder
 from deeprubik.ladder.saved import DESIGN_FILE, LadderDesign, make_ladder
@@ -276,7 +276,7 @@ def open_puzzle(text: str, kind: str | None = None, log: Callable[[str], None] |
         return file_entry(puzzle, source=source)
     if kind == "solved":
         shape = SolvedShape.load(path)
-        entry = file_entry(shape.puzzle, title=shape.title, source=source, placement=lambda: Placement(frames=shape.frames))
+        entry = file_entry(shape.puzzle, title=shape.title, source=source, placement=lambda: _collected_placement(shape))
         return replace(entry, name=shape.id)
     if kind == "geometry":
         return file_entry(load_geometry_puzzle(path), source=source,
@@ -284,6 +284,14 @@ def open_puzzle(text: str, kind: str | None = None, log: Callable[[str], None] |
     loaded = load_engine(path)
     log(f"{path}: {loaded.header['title']}: {loaded.report}")
     return file_entry(loaded.puzzle, title=loaded.header.get("title"), source=source)
+
+
+def _collected_placement(shape: SolvedShape) -> Placement:
+    """Where its stickers are, and the axis of every move that is one rigid turn. A loop that leaves the solved shape and comes
+    back is many turns and has none."""
+    if shape.frames is None:
+        return Placement()
+    return Placement(shape.frames, None, rigid_axes(shape.puzzle, shape.frames[:, :3]))
 
 
 def _portable(path: Path) -> str:
@@ -315,10 +323,16 @@ class LadderChoice:
 
 
 def find_ladder(text: str, puzzle: str | None = None, log: Callable[[str], None] | None = None) -> LadderChoice:
-    """The ladder a user names: ``maltese`` (a registered puzzle's default ladder), ``maltese:table`` (another of its ladders), a
+    """The ladder a user names: ``maltese`` (a registered puzzle's default ladder), ``maltese:table`` (another of its ladders),
+    ``maltese:shared`` or ``4x4-mixup`` (the ladder of docs/shared_ladders.md, of any puzzle of the collection), a
     run folder of ``python -m deeprubik auto`` or its ``ladder.json``, or a puzzle of the corpus, ``pg_3x3x3``. ``puzzle`` says
     which puzzle a run folder is for when the folder does not."""
     name, _, ladder = text.partition(":")
+    if (COLLECTION / f"{name}.npz").exists() and (ladder == "shared" or name not in PUZZLES and not name.startswith("pg_")):
+        run = DATA / "auto" / name / "shared_r7"
+        if not (run / DESIGN_FILE).exists():
+            raise FileNotFoundError(f"{name} has no shared ladder yet: python -m deeprubik shared {name}")
+        return LadderChoice(open_puzzle(name, log=log), run=run)
     if name in PUZZLES:
         return LadderChoice(PUZZLES[name], ladder or None)
     if (CORPUS / "pg" / f"{text}.json").exists():

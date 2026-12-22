@@ -160,7 +160,8 @@ def _from_export(folder: Path, budget: int, log: Callable[[str], None]) -> Solve
     loaded = load_engine(folder, allow_incomplete=True)
     frames = np.asarray(header["positions"], dtype=np.float64)[:, :6]
     app, title = header.get("source", {}).get("app", ""), header.get("title", folder.name)
-    note = {"hash": header.get("hash"), "findings": header.get("findings", {}), "stickers": header["counts"]["stickers"],
+    note = {"hash": header.get("hash"), "commit": header.get("source", {}).get("commit"),       # the model it was exported from
+            "findings": header.get("findings", {}), "stickers": header["counts"]["stickers"],
             "shapes": header["counts"]["shapes"], "complete": bool(header.get("complete"))}
     if isinstance(loaded.puzzle, GatherPuzzle):
         order = Chain(np.argsort(loaded.puzzle.idx, axis=1)).order
@@ -289,15 +290,20 @@ def collect(names: Sequence[str] = (), redo: bool = False, log: Callable[[str], 
     rows: dict[str, dict] = json.loads(index.read_text(encoding="utf-8")) if index.exists() else {}
     for name in names or sources():
         path = FOLDER / f"{name}.npz"
-        if path.exists() and not redo:
+        there = path.exists() and not redo
+        if there and "error" not in rows.get(name, {"error": "no row"}):
             continue
         began = time.time()
         try:
-            s = collect_one(name, log=log)
-            s.save(path)
+            if there:                                            # collected after all: only its row is of the failure
+                s = SolvedShape.load(path)
+            else:
+                s = collect_one(name, log=log)
+                s.save(path)
             rows[name] = {"route": s.route, "title": s.title, "app": s.app, "positions": s.puzzle.dim,
                           "moves": s.puzzle.num_moves,
-                          **{k: s.report.get(k) for k in ("order_log10", "shapes", "last_new_loop_share", "loop_costs")}}
+                          **{k: s.report.get(k) for k in ("order_log10", "shapes", "complete", "last_new_loop_share",
+                                                          "loop_costs", "commit")}}
         except Exception as err:                                 # one puzzle that fails must not stop the others
             rows[name] = {"route": sources()[name][0], "error": f"{type(err).__name__}: {err}"}
         rows[name]["seconds"] = round(time.time() - began, 1)

@@ -129,6 +129,16 @@ class LabelChain:
                          for j in range(len(base) + 1)]
 
     # -- one element -------------------------------------------------------------------------------------------------
+    def holds(self, g: np.ndarray) -> bool:
+        """Is this permutation of the points an element of the group?"""
+        rest = np.asarray(g)
+        for b, trans in zip(self.base, self.trans_of):
+            u = trans.get(int(rest[b]))
+            if u is None:
+                return False
+            rest = np.argsort(u)[rest]                           # u^-1 after it: the base point is home
+        return np.array_equal(rest, np.arange(self.n))
+
     def _sift(self, acc: np.ndarray, j: int, allowed: np.ndarray, leaf, nodes: list[int], prune=None):
         """An element acc o g' (g' in the stabiliser of base points 0 .. j-1) that satisfies the constraint, False
         when there is none, None when the node budget ran out first."""
@@ -573,10 +583,15 @@ def _random_elements(gens: Sequence[np.ndarray], count: int, rng: np.random.Gene
     return out
 
 
-def _count_exchanges(model, allowed: np.ndarray, leaf: Callable | None, log: Callable[[str], None]) -> Subgroup | None:
+def _count_exchanges(chain: LabelChain, allowed: np.ndarray, leaf: Callable | None,
+                     log: Callable[[str], None]) -> Subgroup | None:
     """K when every feature at its goal means solved: the exchanges of look-alikes that the group contains, counted exactly.
-    None if there are too many cases, or if a feature sees more than the colours."""
+    None if there are too many cases, or if a feature sees more than the colours.
+
+    The designer finds the exchanges with the same code. A mistake in it could make K too large, and a ladder with a gap look
+    complete, so every generator is tested here: it keeps every feature, and the chain of G holds it."""
     t0 = time.time()
+    model = chain.model
     images = np.argsort(model.gens, axis=1).astype(np.int32)
     whole = unseen_subgroup(images, find_kinds(images, model.visible), np.asarray(model.visible, dtype=np.int64))
     if whole is None:
@@ -584,6 +599,8 @@ def _count_exchanges(model, allowed: np.ndarray, leaf: Callable | None, log: Cal
     gens = [np.argsort(g) for g in np.asarray(whole.gens).reshape(-1, model.n)]
     if not all(allowed[np.arange(model.n), g].all() and (leaf is None or leaf(g)) for g in gens):
         return None
+    if not all(chain.holds(g) for g in gens):
+        raise ArithmeticError("an exchange of look-alikes that the puzzle's group does not contain")
     log(f"  K is the exchanges of look-alikes the group contains: order 2^{math.log2(whole.order):.2f}, exact "
         f"({time.time() - t0:.1f} s)")
     return Subgroup(gens, whole.order, 0, time.time() - t0)
@@ -656,7 +673,7 @@ def certify_ladder(ladder, node_budget: int = 200_000, search_budget: int = 20_0
     all_feats = [f for r in ladder.rungs for f in r.features]
     log("  colour-preserving subgroup K (every rung at its goal):")
     allowed, leaf = feature_constraint(model.n, all_feats)
-    k_group = _count_exchanges(model, allowed, leaf, log) if solved else None
+    k_group = _count_exchanges(chain, allowed, leaf, log) if solved else None
     if k_group is None:                                          # not known to be the exchanges, or too many to go through
         k_group = chain.subgroup(allowed, leaf=leaf, log=log)
     if not solved:

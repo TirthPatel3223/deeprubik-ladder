@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import time
@@ -13,16 +14,32 @@ from deeprubik.algebra.structure import analyse
 from deeprubik.cli.common import NEGATIVE, OK, Command, UsageError
 from deeprubik.ladder.auto import sticker_normals
 from deeprubik.ladder.catalogue import catalogue
+from deeprubik.ladder.certify import certify_ladder
+from deeprubik.ladder.ladder import Ladder
 from deeprubik.ladder.saved import DESIGN_FILE, LadderDesign
 from deeprubik.ladder.shared import ORDERS, best_shared
 from deeprubik.puzzles.collection import collect, sources
 from deeprubik.puzzles.registry import open_puzzle
-from deeprubik.puzzles.solved_shape import FOLDER
+from deeprubik.puzzles.solved_shape import FOLDER, SolvedShape
 from deeprubik.utils.fingerprint import puzzle_fingerprint
 from deeprubik.utils.log import tee
 from deeprubik.utils.paths import DATA
 
 REPORT_FILE = "shared.json"
+CERTIFICATE_FILE = "certificate.json"
+
+
+def design_hash(folder: Path) -> str:
+    return hashlib.sha256((folder / DESIGN_FILE).read_bytes()).hexdigest()
+
+
+def certified(folder: Path) -> str | None:
+    """The verdict of the certificate beside a design; None if there is none, or it is for an earlier design."""
+    path = folder / CERTIFICATE_FILE
+    if not path.exists():
+        return None
+    certificate = json.loads(path.read_text(encoding="utf-8"))
+    return certificate["verdict"] if certificate.get("design") == design_hash(folder) else None
 
 
 class Collect(Command):
@@ -55,10 +72,13 @@ class Shared(Command):
         python -m deeprubik shared
         python -m deeprubik shared 4x4-mixup megaminx-faces --redo
         python -m deeprubik auto 4x4-mixup --ladder shared
+        python -m deeprubik shared --certify
         python -m deeprubik shared --report docs/shared_ladders_catalogue.md
 
     Each design goes to data/auto/<puzzle>/shared_r7, with what is proven about it in shared.json. A puzzle that is done, or that
-    another process is at, is left alone: start the command several times to use more cores.
+    another process is at, is left alone: start the command several times to use more cores. ``--certify`` counts the states that
+    every rung of the designs reaches (deeprubik/ladder/certify.py) and keeps certificate.json beside each, with the hash of the
+    design it is for.
     """
 
     def arguments(self, ap: argparse.ArgumentParser) -> None:
@@ -67,6 +87,7 @@ class Shared(Command):
                         help="orders of the kinds within a family to try")
         ap.add_argument("--out", default=str(DATA / "auto"), help="the folder of the puzzles' folders")
         ap.add_argument("--redo", action="store_true", help="also those that are done")
+        ap.add_argument("--certify", action="store_true", help="design nothing: certify the designs that are there")
         ap.add_argument("--report", metavar="FILE", help="design nothing: write which rungs the puzzles designed so far share")
 
     def run(self, args: argparse.Namespace) -> int:
@@ -74,7 +95,7 @@ class Shared(Command):
         names = args.names or [name for name in everything if not name.startswith("pg_")]
         if args.report:                                          # with those of the corpus that were asked for by name
             found = {name: Path(args.out) / name / "shared_r7" / REPORT_FILE for name in args.names or everything}
-            rows = [json.loads(f.read_text(encoding="utf-8")) for f in found.values() if f.exists()]
+            rows = [self._row(f) for f in found.values() if f.exists()]
             missing = [name for name in names if not found[name].exists()]
             Path(args.report).write_text(catalogue(rows), encoding="utf-8")
             print(f"{len(rows)} puzzles: {args.report}" + (f"; no ladder yet: {', '.join(missing)}" if missing else ""))
@@ -82,7 +103,11 @@ class Shared(Command):
         bad = []
         for name in names:
             folder = Path(args.out) / name / "shared_r7"
-            if (folder / REPORT_FILE).exists() and not args.redo:
+            if args.certify and not (folder / REPORT_FILE).exists():
+                print(f"{name}: no design to certify")
+                bad.append(name)
+                continue
+            if not args.redo and (certified(folder) is not None if args.certify else (folder / REPORT_FILE).exists()):
                 continue
             folder.mkdir(parents=True, exist_ok=True)
             lock = folder / "designing.lock"
@@ -92,6 +117,12 @@ class Shared(Command):
                 print(f"{name}: another process is at it ({lock})")
                 continue
             try:
+                if args.certify:
+                    verdict = self._certify(name, folder)
+                    print(f"{name}: {verdict}", flush=True)
+                    if verdict != "COMPLETE":
+                        bad.append(name)
+                    continue
                 row = self._design(name, folder, args.orders)
                 (folder / "error.txt").unlink(missing_ok=True)
                 print(f"{name}: {len(row['rungs'])} rungs, about {row['moves']:.0f} moves, "
@@ -99,12 +130,38 @@ class Shared(Command):
                 if not row["complete"]:
                     bad.append(name)
             except Exception as err:                             # one puzzle that fails must not stop the others
-                (folder / "error.txt").write_text(traceback.format_exc(), encoding="utf-8")
+                if not args.certify:
+                    (folder / "error.txt").write_text(traceback.format_exc(), encoding="utf-8")
                 print(f"{name}: {type(err).__name__}: {err}", flush=True)
                 bad.append(name)
             finally:
                 lock.unlink()
         return NEGATIVE if bad else OK
+
+    @staticmethod
+    def _row(report: Path) -> dict:
+        """What the catalogue needs of a design: its report, its certificate and where its puzzle comes from."""
+        row = json.loads(report.read_text(encoding="utf-8"))
+        shape = SolvedShape.load(FOLDER / f"{row['puzzle']}.npz")
+        home = row["puzzle"].endswith("_home")                   # a registered puzzle that stands for one that changes shape
+        loops = shape.route in ("graph", "ball", "loops") or home
+        sure = not loops or shape.route == "graph" and bool(shape.report.get("complete"))
+        app = "corpus" if row["puzzle"].startswith("pg_") else shape.app
+        return {**row, "app": app, "changes_shape": loops, "certificate": certified(report.parent),
+                "group": "proven" if sure else "cores" if row["group_is_known"] else "found"}
+
+    @staticmethod
+    def _certify(name: str, folder: Path) -> str:
+        design = LadderDesign.read(folder)
+        model = build_point_model(open_puzzle(name).build())
+        if design.puzzle_fingerprint != puzzle_fingerprint(model.puzzle):
+            raise ValueError("designed for another version of the puzzle: design it again")
+        # a small radius: no rung is searched with, and a table is built whole whatever it is
+        ladder = Ladder(model, analyse(model), design.specs, mitm_radius=3, log=lambda _m: None).build()
+        certificate = certify_ladder(ladder)
+        report = {"puzzle": name, "design": design_hash(folder), **certificate.as_json()}
+        (folder / CERTIFICATE_FILE).write_text(json.dumps(report, indent=1), encoding="utf-8")
+        return certificate.verdict
 
     @staticmethod
     def _design(name: str, folder: Path, orders: list[str]) -> dict:

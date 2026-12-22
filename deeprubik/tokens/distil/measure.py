@@ -53,7 +53,8 @@ def diagnostics(env: PairedEnv, value: TokenValue, held_out: Mapping[int, Labels
             q = []
             for some in states.split(256):
                 kids = env.children(some, k)
-                v = value.value(kids.reshape(-1, kids.shape[-1])).reshape(kids.shape[0], -1)
+                flat, entry = env.enter(kids.reshape(-1, kids.shape[-1]), k)
+                v = (value.value(flat) + entry).reshape(kids.shape[0], -1)
                 q.append(env.phase_costs[k][None, :] + v)
             row["v_children"] = _compared(torch.cat(q), target, legal, top)
         out[int(k)] = row

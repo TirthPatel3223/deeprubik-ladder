@@ -276,7 +276,9 @@ class Autopilot:
         network is trained on its own actions only. Returns what the bridges do, and the plan for a counter slot in an earlier
         rung (``deeprubik.ladder.label``) where one makes the bridge unnecessary."""
         cfg, log, rung = self.cfg, self.log, self.rung
-        if not cfg.reach_check or rung.spec.action_words is not None:
+        if rung.spec.action_words is not None:                    # its designer has proven what it reaches, and with which words
+            return (None if rung.bridger is None else self._bridge_tests(rung.bridger)), None
+        if not cfg.reach_check:
             return None, None
         have = list(rung.spec.bridge_words or [])
         n_states = len(self.test) + len(self.final)

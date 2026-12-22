@@ -112,6 +112,9 @@ class _Search:
         self.rung_keys, self.budget, self.expand_children, self.stats = rung_keys, budget, expand_children, stats
         self.key = rung_key(env) if rung_keys else env.hash
         self.best = Best()
+        self.prefix: tuple[int, ...] = ()                        # the words of the phase the start is in
+        self.words: list[tuple[int, ...]] = [()]                 # every entry word met, and the number of each
+        self.word_number: dict[tuple[int, ...], int] = {(): 0}
         if stats is not None:
             stats.update(steps=0, first_solution_step=None, children=0, valued=0, value_seconds=0.0, per_step=[])
 
@@ -122,6 +125,14 @@ class _Search:
         if bool(env.is_goal(beam)[0]):
             return Solution([], 0.0)
         g = torch.zeros(1, device=env.device)
+        first = env.entering(beam, -1)
+        if first is not None:
+            beam, g = first.states, first.cost
+            self.prefix = first.words[int(first.word[0])]
+            if not bool(torch.isfinite(g[0])):
+                return None                                      # its phase's actions cannot solve it, nor its entry words
+            if bool(env.is_goal(beam)[0]):
+                return Solution(list(self.prefix), float(g[0]))
         self.seen, self.seen_g = self.key(beam), g.clone()     # every state expanded, and the least it was expanded at
         trail = Trail()
         cheapest = float(env.costs.min())
@@ -143,7 +154,33 @@ class _Search:
             self.seen, self.seen_g = seen[once], seen_g[once]
             if best.found and float(g.min()) + cheapest >= best.cost:
                 break
-        return best.solution(trail)
+        return self._written_out(best.solution(trail))
+
+    def _written_out(self, found: Solution | None) -> Solution | None:
+        """The solution with the words of the phases it entered, which ``_children`` hides in the number of an action."""
+        if found is None or not self.env.wp.entries:
+            return found
+        moves = list(self.prefix)
+        for code in found.moves:
+            word, action = divmod(code, self.env.n_actions)
+            moves += [action, *self.words[word]]
+        return Solution(moves, found.cost)
+
+    def _entered(self, kids: torch.Tensor, k: int, g: torch.Tensor, actions: torch.Tensor,
+                 h: torch.Tensor | None) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        """Children of phase k after the words their new phases start with. A Q head counts those words in its value."""
+        entered = self.env.entering(kids, k)
+        if entered is None:
+            return kids, g, actions, h
+        number = torch.tensor([self._number(w) for w in entered.words], device=kids.device)
+        return (entered.states, g + entered.cost, actions + self.env.n_actions * number[entered.word],
+                None if h is None else h - entered.cost.nan_to_num(posinf=0.0))
+
+    def _number(self, word: tuple[int, ...]) -> int:
+        if word not in self.word_number:
+            self.word_number[word] = len(self.words)
+            self.words.append(word)
+        return self.word_number[word]
 
     def _step(self, beam: torch.Tensor, g: torch.Tensor, step: int) -> _Pool | None:
         """The best children of the beam. They are gathered chunk by chunk in a pool of bounded size, so memory does not grow
@@ -182,6 +219,7 @@ class _Search:
         if self.child_score is not None:
             score = self.child_score
             h = self._valued(n, lambda: score(parents, k, kids).reshape(-1))
+        kids, g, actions, h = self._entered(kids, k, g, actions, h)
         solved = env.is_goal(kids)
         if legal is not None:
             solved &= legal.reshape(-1)

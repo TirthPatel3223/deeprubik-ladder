@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 
+import numpy as np
 import pytest
 
 from deeprubik.base.trainer import TrainerConfig
@@ -87,6 +88,21 @@ def test_autopilot_trains_a_rung_and_does_not_redo_it(toy, tmp_path) -> None:
     if record["status"] == "done":
         assert again.rungs[1].heuristic.update == updates                    # finished: not trained again
     assert record2["final"]["solved"] == 1.0
+
+
+def test_a_given_bridge_is_played_before_the_tests(toy, tmp_path) -> None:
+    """A designed rung brings its actions and its bridge words. It is tested on the states the solver hands its network: after the
+    bridge, never on states its actions cannot reach."""
+    _, model, st = toy
+    plain = Ladder(model, st, TOY_LEARNED, mitm_radius=4, log=_quiet).build().rungs[1]
+    changed = plain.quotient.step_all(plain.quotient.goal[None])[0][:, 0] != plain.quotient.goal[0]
+    words = [[int(m) for m in w] for w in plain.actions.words]
+    spec = replace(TOY_LEARNED[1], action_words=[w for w, c in zip(words, changed) if not c],
+                   bridge_words=[words[int(np.argmax(changed))]])
+    ladder = Ladder(model, st, [TOY_LEARNED[0], spec], mitm_radius=4, log=_quiet).build(cache_dir=tmp_path)
+    ladder, record = autotrain_rung(ladder, 1, tmp_path, TINY, log=_quiet)
+    assert record["bridge"]["states_bridged"] > 0 and record["bridge"]["unbridgeable"] == 0
+    assert record["final"]["solved"] == 1.0 and not record["repairs"]
 
 
 def test_action_repair_rebuilds_the_rung_and_keeps_the_network(toy, tmp_path) -> None:

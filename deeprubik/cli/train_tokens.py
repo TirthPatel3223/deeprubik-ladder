@@ -7,7 +7,7 @@ from pathlib import Path
 
 from deeprubik.cli.common import OK, Command, UsageError, lever_option, levers, user_input
 from deeprubik.heuristics.plan import NetworkPlan
-from deeprubik.tokens.distil.catalog import LESSONS, lesson_names
+from deeprubik.tokens.distil.catalog import lesson, lesson_names
 from deeprubik.tokens.distil.config import (
     STUDENT,
     CheckConfig,
@@ -113,7 +113,7 @@ class TrainDistil(Command):
         folder = Path(args.out) if args.out else DATA / "universal" / "multi"
         log = tee(folder / f"{args.tag}.log")
         with user_input():
-            tasks = [LESSONS[name].task(log=log) for name in names]
+            tasks = [lesson(name).task(log=log) for name in names]
         if args.require_teachers:
             passed, lines = verify(names, {task.name: task.teacher_fingerprint for task in tasks})
             log("teachers' tests:\n" + "\n".join(lines))

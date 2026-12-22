@@ -5,7 +5,7 @@ from pathlib import Path
 
 from deeprubik.base.checkpoint import load_checkpoint
 from deeprubik.base.trainer import Log
-from deeprubik.tokens.distil.catalog import LESSONS
+from deeprubik.tokens.distil.catalog import lesson
 from deeprubik.tokens.heuristic import TokenQ, load_network, net_config
 from deeprubik.tokens.rounds import token_solver
 from deeprubik.tokens.solver import TokenSolver
@@ -25,9 +25,6 @@ def open_token_solver(name: str, checkpoint: str | Path, puzzle: str | None = No
         task = learning_task(source, device, None, net_config(data).pieces, log)
         learner = TokenQ.from_checkpoint([task], checkpoint)
         return token_solver(learner, task, PhasedBeamSearch(search or PhasedBeamConfig()))
-    if name not in LESSONS:
-        raise KeyError(f"{checkpoint} was distilled: it is used on the puzzles of the catalogue ({', '.join(LESSONS)}), "
-                       f"not {name!r}")
-    lesson = LESSONS[name].task(device, log)
-    value = TokenValue(load_network(checkpoint, lesson.env.device), lesson.env, lesson.baseline)
-    return TokenSolver(lesson.source, value, PhasedBeamSearch(search or lesson.beam(4096)), max_steps=lesson.max_steps)
+    task = lesson(name).task(device, log)
+    value = TokenValue(load_network(checkpoint, task.env.device), task.env, task.baseline)
+    return TokenSolver(task.source, value, PhasedBeamSearch(search or task.beam(4096)), max_steps=task.max_steps)

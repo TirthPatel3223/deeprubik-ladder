@@ -2,6 +2,7 @@
 earlier rungs, and whole designs, checked against sympy and against the certificate, which know nothing of that theory."""
 from __future__ import annotations
 
+import json
 import math
 from types import SimpleNamespace
 
@@ -14,6 +15,7 @@ from deeprubik.algebra.parity import Classes, Lattice, permutation_sign
 from deeprubik.algebra.perm_model import build_point_model
 from deeprubik.algebra.schreier import Chain, members
 from deeprubik.algebra.structure import analyse
+from deeprubik.cli.collection import CERTIFICATE_FILE, certified, design_hash
 from deeprubik.ladder.catalogue import catalogue, rung_type
 from deeprubik.ladder.certify import certify_ladder, goal_means_solved
 from deeprubik.ladder.families import EXCEPTIONS, TEMPLATE
@@ -21,9 +23,11 @@ from deeprubik.ladder.ladder import Ladder
 from deeprubik.ladder.macros import Pool, WordBall, stabiliser_words
 from deeprubik.ladder.quotient import ActionSet, Quotient
 from deeprubik.ladder.reach import Bridger
+from deeprubik.ladder.saved import DESIGN_FILE
 from deeprubik.ladder.shared import SharedConfig, best_shared, design_shared
-from deeprubik.puzzles.registry import COLLECTION, get_puzzle, open_puzzle
-from deeprubik.utils.paths import CORPUS
+from deeprubik.puzzles.registry import COLLECTION, find_ladder, get_puzzle, open_puzzle
+from deeprubik.tokens.distil.catalog import lesson_names
+from deeprubik.utils.paths import CORPUS, DATA
 
 
 def images(model) -> np.ndarray:
@@ -236,3 +240,43 @@ def test_cosets_and_elements_with_given_images() -> None:
     assert len(keys) == 720 // chain.order
     assert (chain.with_images([2, 5]) == [2, 3, 0, 1, 5, 4]).all()
     assert chain.with_images([4]) is None
+
+
+def test_the_catalogue_counts_near_relatives_apart() -> None:
+    def row(name: str, app: str, families: list[str]) -> dict:
+        rungs = [{"family": f, "kinds": [0], "bits": 40.0, "mode": "learned", "mixing": 10} for f in families]
+        return {"puzzle": name, "app": app, "complete": True, "order": "dear", "moves": 1.0, "kinds": ["12s2f0t2 A"],
+                "rungs": rungs}
+
+    text = catalogue([row("a", "one", ["edge+", "wing"]), row("b", "one", ["edge+"]), row("c", "two", ["wing"])])
+    assert "| another puzzle | 4 | 3 |" in text
+    assert "| another puzzle, with the same families solved before | 2 | 1 |" in text       # the wings come after edges only in a
+    assert "| a puzzle of another app of Cube_Modeling | 2 | 1 |" in text
+    assert "| a puzzle of another app, with the same families solved before | 0 | 0 |" in text
+
+
+def test_a_certificate_is_for_one_design(tmp_path) -> None:
+    (tmp_path / DESIGN_FILE).write_text("one")
+    assert certified(tmp_path) is None
+    (tmp_path / CERTIFICATE_FILE).write_text(json.dumps({"verdict": "COMPLETE", "design": design_hash(tmp_path)}))
+    assert certified(tmp_path) == "COMPLETE"
+    (tmp_path / DESIGN_FILE).write_text("another")
+    assert certified(tmp_path) is None
+
+
+@pytest.mark.skipif(not (COLLECTION / "kilominx.npz").exists(), reason="the collection is not here")
+def test_a_collected_puzzle_has_the_axes_of_its_turns() -> None:
+    entry = open_puzzle("kilominx")
+    placement, puzzle = entry.placement(), entry.build()
+    assert set(placement.axes) == set(puzzle.move_names)         # every move of a Kilominx is one turn
+    axes = {name: np.asarray(a) for name, a in placement.axes.items()}
+    for m, name in enumerate(puzzle.move_names):                 # and a turn back is about the opposite axis
+        assert np.allclose(axes[name], -axes[puzzle.move_names[puzzle.inverse[m]]], atol=1e-3)
+
+
+@pytest.mark.skipif(not (DATA / "auto/pg_4x4x4/shared_r7/ladder.json").exists(), reason="no shared ladders here")
+def test_a_shared_ladder_is_found_by_name() -> None:
+    assert find_ladder("pg_4x4x4:shared").run == DATA / "auto/pg_4x4x4/shared_r7"
+    assert lesson_names("pg_4x4x4:shared,pg_3x3x3") == ["pg_4x4x4:shared", "pg_3x3x3"]
+    with pytest.raises(ValueError, match="unknown puzzle"):
+        lesson_names("no_such_puzzle")
