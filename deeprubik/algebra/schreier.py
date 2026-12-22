@@ -85,7 +85,7 @@ class Chain:
         self.lengths = np.ones(k, dtype=np.int64)
         self.trans: list[np.ndarray] = [ident[None].copy() for _ in range(k)]
         self.where[np.arange(k), self.full_base] = 0
-        self._stack = np.zeros((k, 1, n), dtype=np.int32)
+        self._stack = np.broadcast_to(ident, (k, 1, n)).copy()
         self._rebuild(range(k))
         if len(perms):
             self._complete(confidence)
@@ -107,8 +107,11 @@ class Chain:
             size, where = _orbit(gens, use, n, int(self.full_base[j]), trans, orbit)
             self.lengths[j], self.where[j], self.trans[j] = size, where, trans[:size].copy()
         width = int(self.lengths.max()) if k else 1
-        self._stack = np.zeros((k, width, n), dtype=np.int32)
-        for j in range(k):
+        if self._stack.shape[1] < width:
+            grown = np.zeros((k, width, n), dtype=np.int32)
+            grown[:, :self._stack.shape[1]] = self._stack
+            self._stack = grown
+        for j in levels:                                         # the inverses of the representatives
             t = self.trans[j]
             np.put_along_axis(self._stack[j, :len(t)], t, np.broadcast_to(np.arange(n, dtype=np.int32), t.shape), axis=1)
 
@@ -139,7 +142,8 @@ class Chain:
             good = 0
             self.gens.append(p.copy())
             self.level.append(j)
-            self._rebuild(range(j + 1))
+            # a level whose orbit the new element keeps has its representatives already
+            self._rebuild([i for i in range(j + 1) if (self.where[i, p[self.where[i] >= 0]] < 0).any()])
 
     # -- reading it --------------------------------------------------------------------------------------------------
     @property
