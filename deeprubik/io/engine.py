@@ -152,14 +152,18 @@ def load_engine(directory: str | Path, allow_incomplete: bool = False) -> Loaded
     for k, walk in enumerate(header.get("checks", [])):
         state = goal.copy()
         shape = 0
+        left = False
         for step, m in enumerate(walk["moves"]):
             t = 0 if group_model else edge_of.get((shape, int(m)))
+            if t is None and not header.get("complete"):
+                left = True                                    # the walk passed a shape the export stopped short of
+                break
             if t is None:
                 raise EngineExportError(f"check walk {k}, step {step + 1}: move {names[m]} is not legal in its shape")
             state = state[idx[m]]
             shape = t
             steps += 1
-        if not np.array_equal(state, np.asarray(walk["colours"], dtype=np.uint8)):
+        if not left and not np.array_equal(state, np.asarray(walk["colours"], dtype=np.uint8)):
             raise EngineExportError(f"check walk {k}: the tables do not reproduce the engine's colours")
     report = {"shapes": s_count, "moves": m_count, "positions": n, "stickers": w, "edges": len(edge_move),
               "check_walks": len(header.get("checks", [])), "check_steps": steps, "always_legal": always,

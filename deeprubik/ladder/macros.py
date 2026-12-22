@@ -1,0 +1,380 @@
+"""Macros for any set of solved kinds at once: the short words of a puzzle, compared by what they do to each kind of piece.
+
+A ladder's later rungs work with words that keep the earlier rungs solved. ``deeprubik.ladder.harvest`` finds them for one
+ladder, one rung at a time. To choose a solving order they are needed for every candidate order, so here the ball of short words
+is hashed once *per kind*, and the hash of a set of kinds is the sum over its kinds: two words that agree on the set (equal sums)
+make a macro ``a b^-1`` that leaves it alone, and going through all sets costs one sort each.
+
+Two notions of "leaves it alone":
+
+* visible: the kinds look solved after the macro, look-alike pieces may have changed places. This is what a rung needs;
+* pure: every piece of the kinds is back in its own place. Pure macros form a normal subgroup, so ``g m g^-1`` is one too for any
+  word g: from one macro that cycles three pieces come all the others by set-up moves.
+
+Tables are in gather form, as in ``deeprubik.algebra.perm_model``: ``t[p]`` is the piece that word brings to place p.
+"""
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+import numpy as np
+from numba import njit, prange
+
+from deeprubik.algebra.kinds import Kind
+
+
+class WordBall:
+    """The ``limit`` cheapest distinct elements, each with a cheapest word. When the moves have very different costs (the loops of a
+    puzzle that changes shape cost 3 to 30 turns), half of the room goes to the words of the fewest moves instead: the loops are
+    often the only words that move few pieces, and by cost alone they would hardly be in it."""
+
+    def __init__(self, gens: np.ndarray, cost: np.ndarray, inverse: np.ndarray, limit: int = 300_000, seed: int = 7) -> None:
+        cost = np.asarray(cost, dtype=np.int64)
+        if cost.max() <= 2 * cost.min():
+            self._grow(gens, cost, inverse, limit, seed)
+            return
+        self._grow(gens, np.ones(len(gens), dtype=np.int64), inverse, limit // 2, seed)
+        t, parent, move = self.tables, self.parent, self.move
+        true = np.zeros(len(t), dtype=np.int64)
+        for i in range(1, len(t)):                               # parents come first
+            true[i] = true[parent[i]] + cost[move[i]]
+        h = self.hash(t)
+        self._grow(gens, cost, inverse, limit - limit // 2, seed)
+        extra = np.where(parent >= 0, parent + len(self.tables), -1)
+        both_t = np.concatenate([self.tables, t])
+        both_p, both_m = np.r_[self.parent, extra], np.r_[self.move, move]
+        both_c, both_h = np.r_[self.cost, true], np.r_[self.hash(self.tables), h]
+        # rows stay where they are, so that parents do; a repeated element is only listed once, by its cheapest word
+        order = np.lexsort((both_c, both_h))
+        order = order[np.r_[True, both_h[order][1:] != both_h[order][:-1]]]
+        order = order[np.argsort(both_c[order], kind="stable")]
+        self.tables, self.cost, self.row = both_t[order], both_c[order], order
+        self.parent, self.move = both_p, both_m
+        self.complete_to = 0
+
+    def _grow(self, gens: np.ndarray, cost: np.ndarray, inverse: np.ndarray, limit: int, seed: int) -> None:
+        self.gens = np.asarray(gens, dtype=np.int16)
+        self.move_inverse = np.asarray(inverse, dtype=np.int64)
+        n = self.n = gens.shape[1]
+        self.weights = np.random.default_rng(seed).integers(1, 2**63, size=(n, n), dtype=np.uint64)
+        ident = np.arange(n, dtype=np.int16)[None]
+        blocks = [ident]
+        parent, move, costs = [np.array([-1])], [np.array([-1])], [np.array([0])]
+        seen = np.sort(self.hash(ident))
+        by_cost: dict[int, tuple[int, int]] = {0: (0, 1)}          # cost -> rows
+        total, c = 1, 0
+        top = int(cost.max())
+        self.complete_to = 0
+        while total < limit:
+            c += 1
+            if not any(c - k in by_cost for k in range(1, top + 1)):
+                break
+            new_t, new_p, new_m = [], [], []
+            for m in range(len(gens)):
+                rows = by_cost.get(c - int(cost[m]))
+                if rows is None or rows[0] == rows[1]:
+                    continue
+                source = np.concatenate(blocks)[rows[0]:rows[1]] if len(blocks) > 1 else blocks[0][rows[0]:rows[1]]
+                new_t.append(source[:, self.gens[m]])               # t then m: gather t by m
+                new_p.append(np.arange(*rows))
+                new_m.append(np.full(rows[1] - rows[0], m))
+            if not new_t:
+                by_cost[c] = (total, total)
+                continue
+            t, p, mv = np.concatenate(new_t), np.concatenate(new_p), np.concatenate(new_m)
+            h = self.hash(t)
+            _, first = np.unique(h, return_index=True)
+            first = first[~np.isin(h[first], seen, assume_unique=True)]
+            first.sort()
+            cut = len(first) > limit - total
+            first = first[:limit - total] if not cut else np.sort(np.random.default_rng(c).choice(first, limit - total, replace=False))
+            blocks = [np.concatenate([*blocks, t[first]])]
+            parent.append(p[first]), move.append(mv[first]), costs.append(np.full(len(first), c))
+            seen = np.union1d(seen, h[first])
+            by_cost[c] = (total, total + len(first))
+            total += len(first)
+            if not cut:
+                self.complete_to = c
+        self.tables = np.concatenate(blocks)
+        self.parent, self.move, self.cost = np.concatenate(parent), np.concatenate(move), np.concatenate(costs)
+        self.row = np.arange(len(self.tables))                     # of every element, in ``parent`` and ``move``
+
+    def __len__(self) -> int:
+        return len(self.tables)
+
+    def hash(self, tables: np.ndarray, points: np.ndarray | None = None, colour: np.ndarray | None = None) -> np.ndarray:
+        """64-bit hash of the rows on ``points``; with ``colour``, of what they look like there."""
+        points = np.arange(self.n) if points is None else points
+        out = np.zeros(len(tables), dtype=np.uint64)
+        for p in points:
+            v = tables[:, p]
+            out += self.weights[p][v if colour is None else colour[v]]
+        return out
+
+    def word(self, i: int) -> tuple[int, ...]:
+        out = []
+        i = int(self.row[i])
+        while self.parent[i] >= 0:
+            out.append(int(self.move[i]))
+            i = int(self.parent[i])
+        return tuple(reversed(out))
+
+    def back(self, word: Sequence[int]) -> tuple[int, ...]:
+        return tuple(int(self.move_inverse[m]) for m in reversed(word))
+
+
+def inverse_rows(tables: np.ndarray) -> np.ndarray:
+    out = np.empty_like(tables)
+    np.put_along_axis(out, tables.astype(np.int64), np.arange(tables.shape[1], dtype=tables.dtype)[None], axis=1)
+    return out
+
+
+@njit(cache=True, parallel=True)
+def _meet(su, cu, sv, cv, kind_words, kinds, max_cost, max_common, per_u):
+    """For every word u, the ``per_u`` cheapest words v whose places meet u's in at most ``max_common`` places of few kinds."""
+    nu, nv, w = len(su), len(sv), su.shape[1]
+    out_v = np.full((nu, per_u), -1, np.int32)
+    out_mask = np.zeros((nu, per_u), np.int64)
+    for i in prange(nu):
+        got = 0
+        for j in range(nv):                                      # cheapest first
+            if got == per_u or 2 * (cu[i] + cv[j]) > max_cost:
+                break
+            common = 0
+            mask = 0
+            for x in range(w):
+                y = su[i, x] & sv[j, x]
+                while y:
+                    common += 1
+                    if common > max_common:
+                        break
+                    low = y & (~y + np.uint64(1))
+                    for k in range(kinds):
+                        if kind_words[k, x] & low:
+                            mask |= 1 << k
+                            break
+                    y ^= low
+                if common > max_common:
+                    break
+            if 0 < common <= max_common:
+                out_v[i, got] = j
+                out_mask[i, got] = mask
+                got += 1
+    return out_v, out_mask
+
+
+@njit(cache=True, parallel=True)
+def _kind_hashes(tables, points, visible, weights, looks, places, mask, spoils, bit):
+    for i in prange(len(tables)):
+        a, b = np.uint64(0), np.uint64(0)
+        moved = wrong = False
+        for p in points:
+            v = tables[i, p]
+            a += weights[p, visible[v]]
+            b += weights[p, v]
+            if v != p:
+                moved = True
+                if visible[v] != visible[p]:
+                    wrong = True
+        looks[i], places[i] = a, b
+        if moved:
+            mask[i] |= bit
+        if wrong:
+            spoils[i] |= bit
+
+
+class Pool:
+    """Elements with their cheapest known words, kept as recipes: a ball word, or an operation on two earlier elements. ``mask`` is
+    the set of kinds an element moves and ``spoils`` the set that looks wrong after it (a bit per kind); ``looks`` and ``places``
+    are the hashes per kind that ``agree`` adds up."""
+
+    WORD, DIVIDE, COMMUTE, CONJUGATE = range(4)                  # a | a b^-1 | a b a^-1 b^-1 | b a b^-1
+
+    def __init__(self, ball: WordBall, kinds: Sequence[Kind], visible: np.ndarray) -> None:
+        self.ball, self.kinds, self.visible = ball, list(kinds), np.asarray(visible, dtype=np.int64)
+        self.kind_of = np.full(ball.n, -1)
+        for i, k in enumerate(kinds):
+            self.kind_of[k.points] = i
+        self.reps = np.concatenate([k.slots[:, 0] for k in kinds])
+        self.tables = ball.tables
+        self.cost = ball.cost.astype(np.int64)
+        self.op = np.zeros(len(ball), dtype=np.int8)
+        self.a = np.arange(len(ball))
+        self.b = np.full(len(ball), -1)
+        self.key = ball.hash(ball.tables)
+        self.mask, self.spoils, self.looks, self.places = self._per_kind(ball.tables)
+
+    def __len__(self) -> int:
+        return len(self.tables)
+
+    def _per_kind(self, tables: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        mask, spoils = np.zeros(len(tables), dtype=np.int64), np.zeros(len(tables), dtype=np.int64)
+        looks = np.zeros((len(tables), len(self.kinds)), dtype=np.uint64)
+        places = np.zeros_like(looks)
+        for i, k in enumerate(self.kinds):
+            p = np.sort(k.slots.ravel())
+            _kind_hashes(tables, p, self.visible, self.ball.weights, looks[:, i], places[:, i], mask, spoils, np.int64(1) << i)
+        return mask, spoils, looks, places
+
+    def add(self, op: int, a: np.ndarray, b: np.ndarray, cost: np.ndarray, tables: np.ndarray) -> np.ndarray:
+        """Keep the elements that are new or cheaper than what is known; returns their rows."""
+        if not len(a):
+            return np.empty(0, dtype=np.int64)
+        key = self.ball.hash(tables)
+        order = np.lexsort((cost, key))
+        order = order[np.r_[True, key[order][1:] != key[order][:-1]]]
+        order = order[key[order] != self.key[0]]                 # not the identity
+        s = np.argsort(self.key, kind="stable")
+        at = np.minimum(np.searchsorted(self.key[s], key[order]), len(s) - 1)
+        known = self.key[s][at] == key[order]
+        order = order[~known | (cost[order] < self.cost[s[at]])]
+        rows = np.arange(len(self), len(self) + len(order))
+        self.tables = np.concatenate([self.tables, tables[order]])
+        self.cost = np.r_[self.cost, cost[order]]
+        self.op = np.r_[self.op, np.full(len(order), op, dtype=np.int8)]
+        self.a, self.b = np.r_[self.a, a[order]], np.r_[self.b, b[order]]
+        self.key = np.r_[self.key, key[order]]
+        mask, spoils, looks, places = self._per_kind(tables[order])
+        self.mask, self.spoils = np.r_[self.mask, mask], np.r_[self.spoils, spoils]
+        self.looks, self.places = np.concatenate([self.looks, looks]), np.concatenate([self.places, places])
+        return rows
+
+    def word(self, i: int) -> tuple[int, ...]:
+        i, op = int(i), int(self.op[i])
+        if op == self.WORD:
+            return self.ball.word(int(self.a[i]))
+        a, b, back = self.word(self.a[i]), self.word(self.b[i]), self.ball.back
+        if op == self.DIVIDE:
+            return a + back(b)
+        if op == self.COMMUTE:
+            return a + b + back(a) + back(b)
+        return b + a + back(b)
+
+    # -- making more -------------------------------------------------------------------------------------------------
+    def commute(self, us: np.ndarray, vs: np.ndarray, max_common: int = 2, per_word: int = 24, per_mask: int = 3000,
+                max_masks: int = 400) -> np.ndarray:
+        """Commutators of the elements ``us`` with ``vs`` that share very few places. A commutator moves only pieces of the kinds that
+        the shared places belong to, and one shared place gives a cycle of three pieces. The cheapest ``per_mask`` for every set
+        of kinds are kept."""
+        reps, w = self.reps, (len(self.reps) + 63) // 64
+        kind_words = np.zeros((len(self.kinds), w), dtype=np.uint64)
+        for i, r in enumerate(reps):
+            kind_words[self.kind_of[r], i // 64] |= np.uint64(1) << np.uint64(i % 64)
+
+        def bits(rows: np.ndarray) -> np.ndarray:
+            moved = self.tables[rows][:, reps] != reps[None].astype(np.int16)
+            out = np.zeros((len(rows), w), dtype=np.uint64)
+            for i in range(len(reps)):
+                out[:, i // 64] |= moved[:, i].astype(np.uint64) << np.uint64(i % 64)
+            return out
+
+        us = us[np.argsort(self.cost[us], kind="stable")]
+        vs = vs[np.argsort(self.cost[vs], kind="stable")]
+        found, masks = _meet(bits(us), self.cost[us], bits(vs), self.cost[vs], kind_words, len(self.kinds), 1 << 30, max_common,
+                             per_word)
+        i, j = np.nonzero(found >= 0)
+        a, b, mask = us[i], vs[found[i, j]], masks[i, j]
+        cost = 2 * (self.cost[a] + self.cost[b])
+        order = np.lexsort((cost, mask))
+        rank = np.arange(len(order)) - np.repeat(*_runs(mask[order]))
+        keep = order[rank < per_mask]
+        names, counts = np.unique(mask[keep], return_counts=True)
+        if len(names) > max_masks:                               # the sets of the fewest kinds
+            few = names[np.argsort([bin(int(x)).count("1") for x in names], kind="stable")[:max_masks]]
+            keep = keep[np.isin(mask[keep], few)]
+        a, b, cost = a[keep], b[keep], cost[keep]
+        new = []
+        for c in range(0, len(a), 50_000):
+            ta, tb = self.tables[a[c:c + 50_000]].astype(np.int64), self.tables[b[c:c + 50_000]].astype(np.int64)
+            t = np.take_along_axis(np.take_along_axis(np.take_along_axis(ta, tb, 1), inverse_rows(ta), 1), inverse_rows(tb), 1)
+            new.append(self.add(self.COMMUTE, a[c:c + 50_000], b[c:c + 50_000], cost[c:c + 50_000], t.astype(np.int16)))
+        return np.concatenate(new) if new else np.empty(0, dtype=np.int64)
+
+    def conjugate(self, rows: np.ndarray, by: np.ndarray) -> np.ndarray:
+        """``g m g^-1`` for every element of ``rows`` and every set-up word ``by``: the same kinds move, elsewhere."""
+        a, b = np.repeat(rows, len(by)), np.tile(by, len(rows))
+        if not len(a):
+            return np.empty(0, dtype=np.int64)
+        ta, tb = self.tables[a].astype(np.int64), self.tables[b].astype(np.int64)
+        t = np.take_along_axis(np.take_along_axis(tb, ta, 1), inverse_rows(tb), 1)
+        return self.add(self.CONJUGATE, a, b, self.cost[a] + 2 * self.cost[b], t.astype(np.int16))
+
+    def agree(self, fixed: Sequence[int], rows: np.ndarray | None = None, pure: bool = False, max_pairs: int = 200_000,
+              partners: int = 6) -> np.ndarray:
+        """Elements that keep the kinds ``fixed`` looking solved (``pure``: every piece in its place): each element of ``rows``
+        divided by the ``partners`` cheapest that do the same to those kinds."""
+        rows = np.arange(len(self.ball)) if rows is None else rows
+        key = (self.places if pure else self.looks)[rows][:, list(fixed)].sum(axis=1)
+        cost = self.cost[rows]
+        order = np.lexsort((cost, key))
+        first, size = _runs(key[order])
+        first = np.repeat(first, size)
+        rank = np.arange(len(order)) - first
+        pa, pb = [], []
+        for j in range(partners):
+            ok = rank > j
+            pa.append(rows[order[ok]]), pb.append(rows[order[first[ok] + j]])
+        a, b = np.concatenate(pa), np.concatenate(pb)
+        cost = self.cost[a] + self.cost[b]
+        if len(a) > max_pairs:
+            keep = np.argpartition(cost, max_pairs)[:max_pairs]
+            a, b, cost = a[keep], b[keep], cost[keep]
+        t = np.take_along_axis(self.tables[a], inverse_rows(self.tables[b]).astype(np.int64), axis=1)
+        return self.add(self.DIVIDE, a, b, cost, t)
+
+    # -- reading it --------------------------------------------------------------------------------------------------
+    def wrong(self, rows: np.ndarray, kind: int) -> np.ndarray:
+        """(len(rows), slots) which places of a kind look wrong after each element, starting from solved."""
+        p = self.kinds[kind].slots
+        return (self.visible[self.tables[rows][:, p]] != self.visible[p][None]).any(axis=2)
+
+    def keeps(self, fixed: Sequence[int]) -> np.ndarray:
+        """Rows of the elements that leave the kinds ``fixed`` looking solved."""
+        ok = (self.spoils & sum(1 << k for k in fixed)) == 0
+        ok[0] = False
+        return np.flatnonzero(ok)
+
+
+def _runs(sorted_keys: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Start and length of every run of equal values."""
+    start = np.flatnonzero(np.r_[True, sorted_keys[1:] != sorted_keys[:-1]])
+    return start, np.diff(np.r_[start, len(sorted_keys)])
+
+
+def pure_macros(pool: Pool, first: int = 100_000, second: int = 400, per_mask: int = 3000,
+                log=None) -> dict[int, np.ndarray]:
+    """For every kind, elements that move it alone, cheapest first: commutators of short words, then, for the kinds these miss,
+    commutators of those commutators (and of words that agree on the other kinds) with short words."""
+    K = len(pool.kinds)
+    short = np.arange(1, min(second, len(pool.ball) - 1) + 1)
+    level = pool.commute(np.arange(1, min(first, len(pool.ball) - 1) + 1), short, max_common=3, per_mask=per_mask)
+
+    def alone() -> dict[int, np.ndarray]:
+        out = {}
+        for k in range(K):
+            rows = np.flatnonzero(pool.mask == 1 << k)
+            rows = rows[pool.wrong(rows, k).any(axis=1)] if len(rows) else rows
+            out[k] = rows[np.argsort(pool.cost[rows], kind="stable")]
+        return out
+
+    def reached(rows: np.ndarray, k: int) -> bool:
+        return len(rows) > 0 and bool(pool.wrong(rows, k).any(axis=0).all())
+
+    have = alone()
+    for _ in range(3):
+        missing = [k for k in range(K) if not reached(have[k], k)]
+        if log is not None:
+            log(f"  {len(pool):,} elements; no macro alone for {len(missing)} of {K} kinds")
+        if not missing:
+            break
+        bits = sum(1 << k for k in missing)
+        useful = level[(pool.mask[level] & bits) != 0]
+        moved = sum(pool.wrong(useful, k).sum(axis=1) for k in range(K)) if len(useful) else np.empty(0)
+        useful = useful[np.lexsort((pool.cost[useful], moved))][:30_000]
+        light = useful[np.argsort(pool.cost[useful] + 0, kind="stable")][:1200]
+        level = pool.commute(useful, np.r_[short, light], max_common=2, per_mask=per_mask)
+        if not len(level):
+            break
+        have = alone()
+    return have
