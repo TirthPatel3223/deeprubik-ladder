@@ -61,6 +61,29 @@ def _sift(p, base, where, inv_trans, start, n):
     return len(base)
 
 
+@njit(cache=True)
+def _subproducts(perms, orders, take):
+    out = np.empty((len(orders), perms.shape[1]), dtype=np.int32)
+    for i in range(len(orders)):
+        p = np.arange(perms.shape[1]).astype(np.int32)
+        for j in orders[i]:
+            if take[i, j]:
+                p = perms[j][p]
+        out[i] = p
+    return out
+
+
+def mixed(perms: np.ndarray, rng: np.random.Generator, count: int = 80, always: bool = False) -> np.ndarray:
+    """A few elements that generate what many ``perms`` do: products of a random half of all of them, each in another order. Such
+    a product is outside any smaller group with a chance of a half at least, even if a single one of ``perms`` is outside it,
+    which products of a few at random would hardly ever show. The ``perms`` themselves if they are few, unless ``always``."""
+    perms = np.asarray(perms, dtype=np.int32)
+    if len(perms) <= count and not always:
+        return perms
+    orders = np.stack([rng.permutation(len(perms)) for _ in range(count)])
+    return _subproducts(np.ascontiguousarray(perms), orders, rng.random((count, len(perms))) < 0.5)
+
+
 class Chain:
     """A stabiliser chain of <perms> along ``base`` (every point is added after it, so the chain is complete)."""
 
@@ -88,11 +111,16 @@ class Chain:
         self._stack = np.broadcast_to(ident, (k, 1, n)).copy()
         self._rebuild(range(k))
         if len(perms):
-            self._complete(self.gens, confidence)
-            # random products of many generators can all miss what only one or two of them do, such as an odd exchange
-            while not (inside := members(self, perms)).all():
-                missed = perms[int(np.argmin(inside))]
-                self._complete([missed, missed] + [self.random_element() for _ in range(10)], confidence)
+            self._complete(mixed(perms, self.rng), confidence)
+            # the chain is the group when it stays the same under every generator: seen with random elements of it, and at
+            # once for many generators when they are first multiplied into one
+            while True:
+                tried = np.concatenate([perms, mixed(perms, self.rng, 64, always=True)])
+                tried = np.concatenate([tried] + [self.random_element()[tried] for _ in range(4)])
+                if (inside := members(self, tried)).all():
+                    break
+                missed = tried[np.flatnonzero(~inside)[:6]]
+                self._complete([*missed, *missed, *mixed(perms, self.rng, 20)], confidence)
 
     def _level(self, p: np.ndarray) -> int:
         """First base point p moves: p belongs to the generators of levels 0 .. that."""

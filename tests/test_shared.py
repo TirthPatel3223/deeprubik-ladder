@@ -50,6 +50,17 @@ def test_chain_has_the_order_and_the_stabiliser_sympy_finds() -> None:
         assert members(chain, np.asarray(gens, dtype=np.int32)).all()
 
 
+def test_kinds_that_one_of_many_generators_tells_apart_are_two() -> None:
+    """3000 generators move two sets of six pieces alike and one moves the second set only. They were taken for one set of pieces
+    with two stickers on Quantum Cube v3, and its ladder left the second set unsolved (found by the certificate)."""
+    rng, alone = np.random.default_rng(5), np.r_[np.arange(6), [7, 8, 6, 9, 10, 11]]
+    alike = [np.r_[p, p + 6] for p in (rng.permutation(6) for _ in range(3000))]
+    perms = np.asarray([*alike, alone], dtype=np.int32)
+    colours = np.r_[np.arange(6), np.arange(6)]
+    assert [seed for seed in range(12) if len(find_kinds(perms, colours, seed=seed)) != 2] == []
+    assert [seed for seed in range(12) if Chain(perms, seed=seed).order != 720 * 360] == []
+
+
 def test_places_counts_where_a_group_can_bring_stickers(toy) -> None:
     """``Pool.spread`` stops when it has found that many: on a Quantum Cube it went on for hours after the last one."""
     _, model, _ = toy

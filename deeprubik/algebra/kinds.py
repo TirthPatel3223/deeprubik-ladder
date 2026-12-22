@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from deeprubik.algebra.schreier import Chain
+from deeprubik.algebra.schreier import Chain, mixed
 
 
 class RandomElements:
@@ -38,7 +38,7 @@ class RandomElements:
         self.rng = np.random.default_rng(seed)
         perms = np.asarray(perms, dtype=np.int32)
         self.n = perms.shape[1]
-        self.pool = [p.copy() for p in perms]
+        self.pool = [p.copy() for p in mixed(perms, self.rng)]
         while len(self.pool) < 12:
             self.pool.append(self.pool[self.rng.integers(len(self.pool))].copy())
         self.acc = np.arange(self.n, dtype=np.int32)
