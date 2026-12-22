@@ -7,6 +7,7 @@ from pathlib import Path
 
 import torch
 
+from deeprubik.ladder.saved import DESIGN_FILE
 from deeprubik.puzzles.registry import find_ladder
 from deeprubik.tokens.tasks import DistilTask, Log, distil_task
 from deeprubik.utils.paths import DATA
@@ -63,6 +64,8 @@ def lesson(name: str) -> Lesson:
         return LESSONS[name]
     try:
         choice = find_ladder(name)
+        if choice.run is None or not (choice.run / DESIGN_FILE).exists():
+            raise KeyError("no ladder was designed for it")
     except (KeyError, FileNotFoundError) as err:
         raise ValueError(f"unknown puzzle {name!r}: {err.args[0]}; the lessons are {', '.join(LESSONS)} and every puzzle of the "
                          f"collection that has a shared ladder, the sets {', '.join(SETS)}") from None

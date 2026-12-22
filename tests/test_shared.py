@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from sympy.combinatorics import Permutation, PermutationGroup
 
+from deeprubik.algebra.exchanges import unseen_subgroup
 from deeprubik.algebra.kinds import find_kinds
 from deeprubik.algebra.parity import Classes, Lattice, permutation_sign
 from deeprubik.algebra.perm_model import build_point_model
@@ -280,3 +281,14 @@ def test_a_shared_ladder_is_found_by_name() -> None:
     assert lesson_names("pg_4x4x4:shared,pg_3x3x3") == ["pg_4x4x4:shared", "pg_3x3x3"]
     with pytest.raises(ValueError, match="unknown puzzle"):
         lesson_names("no_such_puzzle")
+
+
+@pytest.mark.skipif(not (COLLECTION / "lanlan-master-clover-cube.npz").exists(), reason="the collection is not here")
+def test_kinds_that_turn_in_step_do_not_multiply() -> None:
+    """Twelve kinds of the Master Clover Cube turn in place and belong together: all their turns at once are 4^12, which took
+    more than 12 GB. One kind at a time generates the same group."""
+    model = build_point_model(open_puzzle("lanlan-master-clover-cube").build())
+    found = unseen_subgroup(images(model), find_kinds(images(model), model.visible), np.asarray(model.visible, dtype=np.int64))
+    assert found is not None and members(Chain(images(model)), np.asarray(found.gens, dtype=np.int32)).all()
+    assert all((model.visible[g] == model.visible).all() for g in np.asarray(found.gens))
+

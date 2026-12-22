@@ -92,9 +92,9 @@ matters because the training states are such walks. What has been trained so far
 | 4 to 24 single moves, trained | 10 to 204 | the subgroup rungs of the Megaminx |
 
 So slow mixing alone does not stop a rung of a few single moves. The target of 40 is for rungs of macros, where the one failure had
-size and mixing against it at once and cannot tell the two apart; it is a precaution, not a limit that was measured. Part of a rung's macros is chosen for the places that the others disturb least, and if the
-walks still need more than 40 actions, macros are added that do most to the slowest mode of the walk (an eigenvector of one
-sticker's walk over the places). It also made most solutions shorter, by 13% on the 6x6x6.
+size and mixing against it at once and cannot tell the two apart; it is a precaution, not a limit that was measured. To meet it,
+part of a rung's macros is chosen for the places that the others disturb least, and if the walks still need more than 40 actions,
+macros are added that do most to the slowest mode of the walk (an eigenvector of one sticker's walk over the places). It also made most solutions shorter, by 13% on the 6x6x6.
 
 **Parities are put right early.** On many cubes the last pieces can be left with a parity that only a long word changes: 105 moves
 on the 30 degree mixup, over 1000 on the Elite Skewb, for about half of all states. But the parity is fixed as soon as no later macro
@@ -123,8 +123,8 @@ states every rung reaches, multiplied over the rungs, must be exactly the number
 the exchanges in the first version of the proof above. One step is not its own: it takes the exchanges of look-alikes from the same
 code as the designer (`exchanges.py`, `kinds.py`). So it tests every one of them, that nobody can see it and that the puzzle's group
 contains it, with another algorithm for the group (sympy's). Then a mistake in the shared code can make it fail to prove a ladder, but
-not prove a wrong one. `certificate.json` beside a design
-carries the hash of the `ladder.json` it is for, and the catalogue counts it only while that is the same.
+not prove a wrong one. `certificate.json` beside a design carries the hash of the
+`ladder.json` it is for, and the catalogue counts it only while that is the same.
 
 It has not been finished on time-machine, gigaminx, teraminx and mf8-sunminx (10 to 35 minutes were not enough), and was not tried on
 petaminx. Those five rest on the first proof alone. Their groups are cores and classes, where the proof counts unseen exchanges
@@ -148,8 +148,9 @@ own. On the others more loops might add to it:
 **Bridge words and early parities** are played by an exact test on the state that enters a rung, never by a network. The ladder solver
 does it, the autopilot tests a rung on states after it, and so does the search over the whole puzzle with one network
 (`WholePuzzle.entry_word`, `PhasedDynamics.entering`): a child that enters a phase is replaced by the state after the phase's word,
-and the word's moves are added to its cost, in the search and in the teacher's labels alike. Without it such a search would hand a
-network states its actions cannot solve, half of them or more on 20 puzzles.
+and the word's moves are added to its cost, in the search and in the teacher's labels alike. 35 ladders have such words. Of random
+states that enter those rungs 39% need one in the median rung (6% to 82%), and without it a network would be asked to solve
+states that its actions cannot.
 
 **One network for all.** `python -m deeprubik train tokens 4x4-mixup,maltese:shared,...` takes any puzzle of the collection whose shared ladder
 is trained. Every sticker has a place and a direction there, and every move that is one rigid turn has its axis; a loop of many turns has

@@ -61,24 +61,24 @@ def exchanges(kinds: Sequence[Kind], units: Sequence[dict[int, np.ndarray]], loo
         unit = {k: pair for k, pair in unit.items() if k in places}
         if not unit:
             continue
-        joint = [np.concatenate([kinds[k].slots[pair[i]] for k, pair in unit.items()])
+        joint = [[kinds[k].slots[pair[i]] for k, pair in unit.items()]
                  for i in range(len(next(iter(unit.values())))) if all(int(pair[i]) in places[k] for k, pair in unit.items())]
-        turns, width = [np.empty(0, dtype=int)], 0
-        for k in unit:
-            turns = [np.r_[t, width + np.asarray(w)] for t in turns for w in kinds[k].turns]
-            width += kinds[k].s
-        seen: list[np.ndarray] = []
+        # each kind's turns by themselves: together they are too many to go through (twelve kinds of four turns each)
+        turns = [[np.asarray(w) for w in kinds[k].turns] for k in unit]
+        seen: list[list[np.ndarray]] = []
         for a in joint:
-            for w in turns[1:]:
-                if (look[a] == look[a[w]]).all():
-                    g = np.arange(len(points))
-                    g[at[a]] = at[a[w]]
-                    out.append(g)
+            for part, ways in zip(a, turns):
+                for w in ways[1:]:
+                    if (look[part] == look[part[w]]).all():
+                        g = np.arange(len(points))
+                        g[at[part]] = at[part[w]]
+                        out.append(g)
             for b in seen:
-                w = next((w for w in turns if (look[a] == look[b[w]]).all()), None)
-                if w is not None:
+                fits = [next((w for w in ways if (look[x] == look[y[w]]).all()), None) for x, y, ways in zip(a, b, turns)]
+                if all(w is not None for w in fits):
                     g = np.arange(len(points))
-                    g[at[a]], g[at[b[w]]] = at[b[w]], at[a]
+                    for x, y, w in zip(a, b, fits):
+                        g[at[x]], g[at[y[w]]] = at[y[w]], at[x]
                     out.append(g)
                     break
             else:
