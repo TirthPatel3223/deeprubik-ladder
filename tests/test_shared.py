@@ -3,6 +3,7 @@ earlier rungs, and whole designs, checked against sympy and against the certific
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -14,14 +15,14 @@ from deeprubik.algebra.perm_model import build_point_model
 from deeprubik.algebra.schreier import Chain, members
 from deeprubik.algebra.structure import analyse
 from deeprubik.ladder.catalogue import catalogue, rung_type
-from deeprubik.ladder.certify import certify_ladder
+from deeprubik.ladder.certify import certify_ladder, goal_means_solved
 from deeprubik.ladder.families import TEMPLATE
 from deeprubik.ladder.ladder import Ladder
 from deeprubik.ladder.macros import Pool, WordBall, stabiliser_words
 from deeprubik.ladder.quotient import ActionSet, Quotient
 from deeprubik.ladder.reach import Bridger
 from deeprubik.ladder.shared import SharedConfig, best_shared, design_shared
-from deeprubik.puzzles.registry import get_puzzle, open_puzzle
+from deeprubik.puzzles.registry import COLLECTION, get_puzzle, open_puzzle
 from deeprubik.utils.paths import CORPUS
 
 
@@ -189,3 +190,18 @@ def test_wings_are_the_same_rungs_wherever_they_come_and_walks_mix() -> None:
     assert wings[0] == wings[1] and len(wings[0]) == 2
     text = catalogue(rows)
     assert "2 puzzles, 2 with a ladder that is proven complete" in text and "pg_4x4x4, pg_5x5x5" in text
+
+
+@pytest.mark.skipif(not (COLLECTION / "cuboid-3x3x2.npz").exists(), reason="the collection is not here")
+def test_certificate_knows_that_the_stickers_of_a_piece_stay_together() -> None:
+    """The corners of a 3x3x2 have stickers in several orbits, of which the ladder watches only some."""
+    model = build_point_model(open_puzzle("cuboid-3x3x2").build())
+    structure = analyse(model)
+    shared = best_shared(model, structure)
+    ladder = Ladder(model, structure, shared.specs, mitm_radius=3).build()
+    watched = {f.orbit.index for r in ladder.rungs for f in r.features}
+    assert any(o.index not in watched for o in structure.orbits)
+    assert certify_ladder(ladder).verdict == "COMPLETE"
+    for i in range(len(ladder.rungs)):                           # but every rung is needed
+        rest = SimpleNamespace(rungs=ladder.rungs[:i] + ladder.rungs[i + 1:], structure=structure, model=model)
+        assert not goal_means_solved(rest)[0]

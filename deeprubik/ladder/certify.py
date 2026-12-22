@@ -58,6 +58,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from deeprubik.algebra.kinds import find_kinds
 from deeprubik.ladder.reach import ReachGroup, point_layout, table_point_perm
 
 # -- the labelled group's stabiliser chain, and searches in it -------------------------------------------------------
@@ -373,7 +374,10 @@ class LadderCertificate:
 
 def goal_means_solved(ladder) -> tuple[bool, list[str]]:
     """Does every feature at its goal value mean every slot shows its goal colours? (Checked slot by slot over every
-    content the slot can hold.) Returns the answer and, if not, what can still differ."""
+    content the slot can hold.) Returns the answer and, if not, what can still differ.
+
+    A piece may have stickers in several orbits, and a ladder need not watch all of them (``shared.py`` does not): where the
+    check slot by slot fails, whole pieces are checked, in every place and turn they can have."""
     problems: list[str] = []
     feats = [f for r in ladder.rungs for f in r.features if not getattr(f, "is_counter", False)]
     for orb in ladder.structure.orbits:
@@ -389,7 +393,47 @@ def goal_means_solved(ladder) -> tuple[bool, list[str]]:
                         problems.append(f"orbit {orb.index} slot {b} can show {pattern} instead of {goal_pattern}"
                                         + ("" if here else " (no rung has a feature on this orbit)"))
                         break
+    if problems and _pieces_look_solved(ladder.model, feats):
+        problems = []
     return not problems, problems
+
+
+def _pieces_look_solved(model, feats: Sequence) -> bool:
+    """Do all stickers of the puzzle show their goal colours whenever the features are at their goals, piece by piece? That the
+    stickers of a piece stay together, in one of its turns, is proven on every move; False also where it cannot be."""
+    images, look = np.argsort(model.gens, axis=1), np.asarray(model.visible)
+    kinds = find_kinds(images, look)
+    loose = np.ones(model.n, dtype=bool)
+    for kind in kinds:
+        loose[kind.points] = False
+        turns = {tuple(t) for t in kind.turns.tolist()}
+        if tuple(range(kind.s)) not in turns or any(tuple(a[b]) not in turns for a in kind.turns for b in kind.turns):
+            return False
+        place, at = np.full(model.n, -1), np.full(model.n, -1)
+        place[kind.slots], at[kind.slots] = np.arange(kind.n)[:, None], np.arange(kind.s)
+        for g in images:                                         # every move takes a piece to one place, turned by one of them
+            to = g[kind.slots]
+            if (place[to] != place[to[:, :1]]).any() or (place[to[:, 0]] < 0).any():
+                return False
+            if not {tuple(t) for t in at[to].tolist()} <= turns:
+                return False
+    if (images[:, loose] != np.flatnonzero(loose)).any():        # a sticker that moves and belongs to no piece
+        return False
+    slot_at = []
+    for f in feats:
+        slots = np.full(model.n, -1)
+        slots[f.orbit.ref_pos] = np.arange(f.n_slots)
+        slot_at.append(slots)
+    for kind in kinds:
+        there = kind.slots[:, kind.turns][:, :, None, :]         # (place, turn, 1, sticker): where the sticker is
+        piece = kind.slots[None, None, :, :]                     # (1, 1, piece, sticker): its home
+        passes = np.ones((kind.n, kind.t, kind.n), dtype=bool)
+        for f, slots in zip(feats, slot_at, strict=True):
+            s = slots[there]
+            passes &= ((s < 0) | (f.table[s, piece] == np.asarray(f.goal)[s])).all(axis=-1)
+        if (passes & (look[there] != look[piece]).any(axis=-1)).any():
+            return False
+    return True
 
 
 def _bridge_coverage(ladder, rung, depth: int, own: ReachGroup, orbits_needed: int | None,
