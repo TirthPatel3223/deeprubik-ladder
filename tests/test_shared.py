@@ -292,3 +292,13 @@ def test_kinds_that_turn_in_step_do_not_multiply() -> None:
     assert found is not None and members(Chain(images(model)), np.asarray(found.gens, dtype=np.int32)).all()
     assert all((model.visible[g] == model.visible).all() for g in np.asarray(found.gens))
 
+
+
+@pytest.mark.skipif(not (COLLECTION / "lanlan-sunflower-cube.npz").exists(), reason="the collection is not here")
+def test_the_sunflower_cube_does_all_that_its_parities_allow() -> None:
+    """Every arrangement of its 12 edges, 24 leaves and 8 hidden corners, but the flips of the edges are even together and the
+    three parities are one. All the loops found are moves, not the first 48 only: its ladder is 203 moves for that, not 543."""
+    puzzle = open_puzzle("lanlan-sunflower-cube").build()
+    assert puzzle.num_moves >= 1032
+    order = Chain(images(build_point_model(puzzle))).order
+    assert order == math.factorial(12) * 2 ** 11 * math.factorial(24) * math.factorial(8) // 4

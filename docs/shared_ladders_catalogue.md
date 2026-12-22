@@ -2,30 +2,30 @@
 
 Written by `python -m deeprubik shared --report`; do not edit. What the columns mean is in shared_ladders.md.
 
-- 154 puzzles, 154 with a ladder that is proven complete; 663 rungs, 450 of them learned, the others exact tables.
-- Rungs per puzzle: 1 on 14, 2 on 31, 3 on 34, 4 on 34, 5 on 20, 6 on 4, 7 on 7, 8 on 4, 9 on 1, 10 on 1, 17 on 2, 34 on 1, 57 on 1.
+- 155 puzzles, 155 with a ladder that is proven complete; 665 rungs, 452 of them learned, the others exact tables.
+- Rungs per puzzle: 1 on 14, 2 on 32, 3 on 34, 4 on 34, 5 on 20, 6 on 4, 7 on 7, 8 on 4, 9 on 1, 10 on 1, 17 on 2, 34 on 1, 57 on 1.
 - The learned rungs are of 130 types. How many share theirs depends on how strictly one counts. An app is a series of near relatives: all cuboids are one, and all mixup cubes.
-- 149 ladders have a certificate for the design as it is now.
-- 96 puzzles change shape: their ladder starts from the solved shape, which something else has to restore first.
+- 150 ladders have a certificate for the design as it is now.
+- 97 puzzles change shape: their ladder starts from the solved shape, which something else has to restore first.
 
 ## How much is shared
 
-| Of the same type as a rung of | Learned rungs (of 450) | Puzzles with only such rungs (of 124) |
+| Of the same type as a rung of | Learned rungs (of 452) | Puzzles with only such rungs (of 125) |
 |---|---|---|
-| another puzzle | 363 | 69 |
-| another puzzle, with the same families solved before | 270 | 43 |
-| a puzzle of another app of Cube_Modeling | 316 | 43 |
-| a puzzle of another app, with the same families solved before | 202 | 13 |
+| another puzzle | 366 | 71 |
+| another puzzle, with the same families solved before | 271 | 43 |
+| a puzzle of another app of Cube_Modeling | 319 | 45 |
+| a puzzle of another app, with the same families solved before | 203 | 13 |
 
 ## Families
 
 | Family | Puzzles | Rungs | Learned | Types | Bits of the learned | Mixed in |
 |---|---|---|---|---|---|---|
-| centre | 94 | 224 | 197 | 44 | 27-100 | 7-233 |
+| centre | 95 | 225 | 198 | 44 | 27-100 | 7-233 |
 | wing | 105 | 174 | 151 | 47 | 24-76 | 5-44 |
 | corner+ | 73 | 82 | 49 | 16 | 28-103 | 2-38 |
 | corner | 77 | 80 | 12 | 11 | 29-67 | 8-39 |
-| edge+ | 58 | 71 | 41 | 13 | 24-69 | 3-40 |
+| edge+ | 59 | 72 | 42 | 13 | 24-69 | 3-40 |
 | face | 34 | 34 | 1 | 1 | 28-28 | 26-26 |
 | spin | 20 | 20 | 0 | 0 |  |  |
 | block | 14 | 14 | 2 | 1 | 29-29 | 7-9 |
@@ -39,7 +39,7 @@ Written by `python -m deeprubik shared --report`; do not edit. What the columns 
 | corner+ | 8s3f3t3 | 28 | 19 | 3x3x4-mixup, 3x3x4-mixup-edge-split, 3x3x4-mixup-plus, 4x4x3-mixup, 4x4x3-mixup-edge-split, 4x4x3-mixup-plus and 13 more |
 | wing | 24s2f2t1 | 39 | 13 | 4x4-mixup, 4x4-mixup-plus, cuboid-3x3x5-cross, dayan-bagua-cube, lanlan-andromeda-cube, lanlan-butterflower-cube and 7 more |
 | wing | 24s2f2t1 | 40 | 13 | 4x4-mixup, 4x4-mixup-plus, cuboid-3x3x5-cross, dayan-bagua-cube, lanlan-andromeda-cube, lanlan-butterflower-cube and 7 more |
-| edge+ | 12s2f2t2 | 41 | 11 | 3x3-mixup, 3x3-mixup-30deg, 3x3-mixup-edge-split, 3x3-mixup-plus, dayan-bagua-cube, lanlan-andromeda-cube and 5 more |
+| edge+ | 12s2f2t2 | 41 | 12 | 3x3-mixup, 3x3-mixup-30deg, 3x3-mixup-edge-split, 3x3-mixup-plus, dayan-bagua-cube, lanlan-andromeda-cube and 6 more |
 | wing | 8s2f2t1 + 8s2f2t1 | 31 | 8 | cuboid-2x2x6, cuboid-3x3x13-ii, cuboid-3x3x15-i, cuboid-3x3x4, cuboid-3x3x5, cuboid-3x3x5-cubic and 2 more |
 | wing | 12s2f2t1 | 29 | 7 | dayan-biyiniao, lanlan-mosaic-cube, limcube-discrete-pyraminx, master-pyraminx, mf8-quantum-cube-v2, mf8-quantum-cube-v4 and 1 more |
 | wing | 8s2f2t1 + 8s2f2t1 + 8s2f2t1 + 8s2f2t1 | 61 | 7 | cuboid-3x3x17-ii, cuboid-3x3x8, cuboid-3x3x9, cuboid-3x3x9-cubic, cuboid-3x3x9-ii, cuboid-4x4x6 and 1 more |
@@ -71,6 +71,7 @@ Written by `python -m deeprubik shared --report`; do not edit. What the columns 
 | block | 12s4f4t1 | 29 | 2 | tangram_extreme, yuxin-multi-skewb-cube |
 | centre | 12s1f1t1 x2 + 12s1f1t1 x2 + 12s1f1t1 x2 | 69 | 2 | dayan-7x7-skewb, elite-skewb |
 | centre | 12s1f1t1 x4 + 12s1f1t1 x4 + 8s1f1t1 x2 + 8s1f1t1 x2 + 8s1f1t1 x2 | 69 | 2 | cuboid-3x3x15-ii, cuboid-3x3x17-ii |
+| centre | 24s1f1t1 x4 + 8s1f1t1 x8 | 52 | 2 | lanlan-butterflower-cube, lanlan-sunflower-cube |
 | centre | 24s2f1t1 x4 | 52 | 2 | lanlan-master-clover-cube, mf8-twins-skewb |
 | corner | 12s3f3t1 | 29 | 2 | cuboid-3x3x5-t-cube, cuboid-3x3x5-trio |
 | corner+ | 19s3f3t3 | 43 | 2 | kilominx, master-kilominx |
@@ -198,6 +199,7 @@ Complete: proven by the designer. Certificate: proven again by counting states. 
 | lanlan-flower-copter | 201 | 5 | 5 | dear | yes | yes | cores | changes | edge+ > centre > centre > centre > corner+ |
 | lanlan-master-clover-cube | 163 | 4 | 3 | dear | yes | yes | cores | changes | spin (t) > centre > centre > centre |
 | lanlan-mosaic-cube | 70 | 3 | 2 | dear | yes | yes | proven |  | spin (t) > wing > wing |
+| lanlan-sunflower-cube | 203 | 2 | 2 | dear | yes | yes | cores | changes | edge+ > centre |
 | limcube-3x3-dreidel | 870 | 8 | 8 | dear | yes | yes | proven |  | edge+ > wing > wing > wing > corner > corner > corner > corner+ |
 | limcube-discrete-pyraminx | 154 | 3 | 2 | dear | yes | yes | cores | changes | face (t) > wing > centre |
 | limcube-skewby-copter-extreme | 484 | 8 | 7 | dear | yes | yes | cores | changes | face (t) > wing > wing > centre > centre > centre > centre > corner+ |

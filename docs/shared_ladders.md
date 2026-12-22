@@ -12,8 +12,8 @@ purpose is to train teachers whose tasks are alike, for one network that general
 The ladders themselves are listed in [shared_ladders_catalogue.md](shared_ladders_catalogue.md), which the program writes. Nothing
 here has been trained: lengths are estimates, completeness is proven for the states of the solved shape (sections 4 and 5).
 
-One puzzle of Cube_Modeling has no ladder, the LanLan Sunflower Cube: no loop that comes back to its solved shape has been found, in a
-ball of shapes or on the engine. `megaminx` in the collection is the Megaminx with the wide turns its app no longer has;
+Every puzzle of Cube_Modeling has one; the LanLan Sunflower Cube came last, when its loops were found (section 1).
+`megaminx` in the collection is the Megaminx with the wide turns its app no longer has;
 `megaminx-faces` is the puzzle as it is now.
 
 ## Why the old designs could not be shared
@@ -30,9 +30,16 @@ come back. They come from the complete shape graph, from a ball of shapes around
 search on the 3D engine itself (`tools/export/engine/loops.gen.ts` in Cube_Modeling, on its branch `engine-adapters-minx`, which is not
 merged). For the last two it is evidence and not proof that the loops generate everything the puzzle can do (section 4).
 
-**The ladder of a puzzle that changes shape solves the states of its solved shape.** 96 of the 154 puzzles change shape. A scramble of
+**The ladder of a puzzle that changes shape solves the states of its solved shape.** 97 of the 155 puzzles change shape. A scramble of
 one of them needs its shape restored first, by the complete shape graph or by a shape network as on the Curvy Copter Plus and the
 Skewby Copter Plus. No such network has been trained for the others.
+
+The Sunflower Cube needed a search of its own (`tools/sunflower_loops`, 91 s on the laptop). The random search on its engine met no loop:
+the engine is slow, and the exporter's adapter drops turns that are possible, because it tells a stop by its place in the list, which
+changes with the shape. With the engine's geometry looked up in tables, every shape within five turns can be listed, 1.6 million
+up to rotation. They give 1032 loops of 7 to 10 turns, each replayed on the engine. The loops of 7 and 8 turns already generate
+all that the others do. All of them are moves (`budget` in its `loops.json`), not the first 48 as elsewhere, and that matters: the ladder
+is 203 moves long instead of 543. Nobody has tried this on the other puzzles whose loops were cut off at 48.
 
 If the moves can turn the whole puzzle, one piece is held still (`whole_turns.py`), so that there is one goal.
 
@@ -178,8 +185,8 @@ move whole faces cheaply, and one rung for four kinds of piece on the Tangram co
 rung that no other puzzle has is what these ladders are there to avoid. For the shortest solver of one puzzle its own ladder
 is better.
 
-**Training.** The rungs trained so far took 41 minutes in the median and 49 on average (laptop GPU). At that rate the 450 learned
-rungs are 300 to 370 hours; 125 of the 450 are of petaminx, teraminx, gigaminx and mf8-sunminx alone. So a pilot first: five types,
+**Training.** The rungs trained so far took 41 minutes in the median and 49 on average (laptop GPU). At that rate the 452 learned
+rungs are 300 to 370 hours; 125 of the 452 are of petaminx, teraminx, gigaminx and mf8-sunminx alone. So a pilot first: five types,
 
 | Type | Puzzles of the pilot that have it |
 |---|---|
@@ -198,7 +205,7 @@ of these types too and can be kept back to test on.
   macros, and may do better; a poorly trained one will do worse.
 - **What "shared" is worth.** The catalogue counts a rung as shared when the pieces and the number of arrangements are the same. The
   macros, the geometry and what is solved before still differ, and many of the puzzles are near relatives. Its table of stricter
-  counts says how much is left: 270 of the 450 learned rungs with the same families solved before, 202 of them on another app's
+  counts says how much is left: 271 of the 452 learned rungs with the same families solved before, 203 of them on another app's
   puzzle.
 - **Nothing was trained.** Mixing and size are mostly inside the range that has trained before, which is no guarantee. Outside
   it: the Sunminx (a rung that mixes in 233 actions), Petaminx (107), Teraminx (96), mf8-sun-cube (89), Bagua (61) and Gigaminx (58) in mixing, and the

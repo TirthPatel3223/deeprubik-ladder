@@ -187,8 +187,10 @@ def _from_loops(folder: Path, title: str, app: str, note: dict, frames: np.ndarr
                 budget: int) -> SolvedShape:
     """A puzzle whose shapes are too many for even a ball of them to have a loop: loops that the exporter looked for on the engine
     itself (``loops.gen.ts`` of Cube_Modeling), each a permutation of the solved puzzle's stickers. The shortest are the moves,
-    and as many of the others as it takes to generate what all of them do."""
+    and as many of the others as it takes to generate what all of them do. A file can ask for more moves than ``budget`` with a
+    ``budget`` of its own: where its loops are every short one there is, all of them make far cheaper macros."""
     found = json.loads((folder / LOOPS_FILE).read_text(encoding="utf-8"))
+    budget = max(budget, found.get("budget", 0))
     places = np.asarray([[float(x) for x in p.split(",")] for p in found["places"]])[:, :6] / 10.0 ** 4
     home = np.flatnonzero(partial.goal != partial.empty)
     near = np.abs(places[:, None] - frames[home][None]).max(axis=2)
