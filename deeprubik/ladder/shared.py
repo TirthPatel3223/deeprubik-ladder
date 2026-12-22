@@ -251,12 +251,15 @@ class _Designer:
                 own = np.unique(np.concatenate([*few, pure[np.argsort(pool.cost[pure], kind="stable")][:30]]))
                 turns = np.arange(1, min(600 if effort else 200, len(pool.ball)))
                 self.kept = np.r_[self.kept, own, self.keeping(pool.conjugate(own, turns))]
+                if not effort:
+                    self.kept = np.r_[self.kept, self.keeping(self.spread(k, done))]
         elif effort == 2:
             for k in target:                                     # the lightest macros, from many more places
                 done = sum(1 << j for j in self.done if j not in self.target)
                 own = np.flatnonzero(((pool.mask & done) == 0) & ((pool.mask >> k) & 1 == 1))
                 own = own[np.lexsort((pool.cost[own], self.places_moved(own, k)))][:12]
-                self.kept = np.r_[self.kept, self.keeping(own), self.keeping(pool.conjugate(own, np.arange(1, min(5000, len(pool.ball)))))]
+                self.kept = np.r_[self.kept, self.keeping(own), self.keeping(pool.conjugate(own, np.arange(1, min(5000, len(pool.ball))))),
+                                  self.keeping(self.spread(k, done, 18, 250_000))]
         elif effort == 3:
             p = self.points(self.done)
             rows = np.arange(1, min(20_000, len(pool.ball)))
@@ -270,6 +273,26 @@ class _Designer:
             self.kept = np.r_[self.kept, self.made()]
         self.kept = np.unique(self.kept)
         return self.kept[np.argsort(pool.cost[self.kept], kind="stable")][:400_000]
+
+    def spread(self, k: int, done: int, seeds: int = 6, states: int = 80_000, most_moved: int = 30) -> np.ndarray:
+        """The lightest macros of a kind that leave the kinds ``done`` alone, wherever else on the puzzle they can be played."""
+        pool = self.pool
+        rows = np.flatnonzero(((pool.mask & done) == 0) & ((pool.mask >> k) & 1 == 1))
+        if not len(rows):
+            return rows
+        size = np.concatenate([(pool.tables[rows[c:c + 50_000]] != np.arange(self.model.n, dtype=np.int16)).sum(axis=1)
+                               for c in range(0, len(rows), 50_000)])
+        rows, size = rows[size <= most_moved], size[size <= most_moved]
+        if not len(rows):
+            return rows
+        # small ones can be followed all over the puzzle, light ones do little to the kind, cheap ones make short solutions
+        moved, cost = self.places_moved(rows, k), pool.cost[rows]
+        ranks = np.lexsort((cost, size)), np.lexsort((cost, moved)), np.argsort(cost * np.maximum(moved, 3), kind="stable")
+        rows = rows[list(dict.fromkeys(np.stack([r[:seeds] for r in ranks], axis=1).ravel().tolist()))[:seeds]]
+        allowed = np.ones((self.model.n, self.model.n), dtype=bool)
+        for points, seen in self.steps:
+            allowed[points] &= seen[points][:, None] == seen[None]
+        return np.concatenate([pool.spread(int(r), self.first_moves(), allowed, seen_most=states) for r in rows])
 
     def places_moved(self, rows: np.ndarray, k: int) -> np.ndarray:
         p = self.kinds[k].slots[:, 0]

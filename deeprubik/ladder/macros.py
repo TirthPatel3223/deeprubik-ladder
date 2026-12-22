@@ -335,6 +335,74 @@ class Pool:
         t = np.take_along_axis(np.take_along_axis(tb, ta, 1), inverse_rows(tb), 1)
         return self.add(self.CONJUGATE, a, b, self.cost[a] + 2 * self.cost[b], t.astype(np.int16))
 
+    def spread(self, row: int, moves: np.ndarray, allowed: np.ndarray, most: int = 3000, seen_most: int = 80_000) -> np.ndarray:
+        """The conjugates ``g m g^-1`` of one macro with the cheapest set-up ``g`` for each, ``most`` of those that ``allowed``
+        permits (n x n: may the sticker of place q be at place p?). ``conjugate`` tries the words of the ball, few of which move the
+        macro's few places on a large puzzle; this is a shortest-path search over where those places are."""
+        n, t = self.ball.n, self.tables[row].astype(np.int64)
+        to = np.flatnonzero(t != np.arange(n))
+        first = np.stack([to, t[to]])                            # the sticker of place [1] ends at place [0]
+        turn, price = self.tables[moves].astype(np.int64), self.cost[moves]
+        names = [self.word(int(r)) for r in moves]
+        weights = self.ball.weights
+        states = [first[None].astype(np.int16)]
+        cost, parent, by = [np.zeros(1, dtype=np.int64)], [np.array([-1])], [np.array([-1])]
+        total, good = 1, []
+        waiting: dict[int, list[tuple[int, int, int]]] = {}      # cost -> (block of states, its first number, turn): states are
+        known = weights[first[0], first[1]].sum(dtype=np.uint64)[None]       # only worked out when their cost comes up
+        rng = np.random.default_rng(0)
+        base, c = 0, 0
+        while True:
+            for m in range(len(moves)):                          # g becomes: this turn, then g
+                waiting.setdefault(c + int(price[m]), []).append((len(states) - 1, base, m))
+            fresh = []
+            while waiting and not fresh and total < seen_most:
+                c = min(waiting)
+                todo = waiting.pop(c)
+                order = rng.permutation(len(todo))
+                size = np.cumsum([len(states[todo[k][0]]) for k in order])
+                for part in np.split(order, np.flatnonzero(np.diff(size // 100_000)) + 1):     # not all in memory at once
+                    x = np.concatenate([turn[todo[k][2]][states[todo[k][0]]].astype(np.int16) for k in part])
+                    p = np.concatenate([todo[k][1] + np.arange(len(states[todo[k][0]])) for k in part])
+                    m = np.concatenate([np.full(len(states[todo[k][0]]), todo[k][2]) for k in part])
+                    key = weights[x[:, 0], x[:, 1]].sum(axis=1, dtype=np.uint64)
+                    _, one = np.unique(key, return_index=True)
+                    one = np.sort(one[~np.isin(key[one], known)])[:seen_most - total]
+                    if not len(one):
+                        continue
+                    known = np.r_[known, key[one]]
+                    fresh.append(x[one]), parent.append(p[one]), by.append(m[one]), cost.append(np.full(len(one), c))
+                    good += (total + np.flatnonzero(allowed[x[one, 0], x[one, 1]].all(axis=1))).tolist()
+                    total += len(one)
+                    if total >= seen_most:
+                        break
+            if not fresh:
+                break
+            states.append(np.concatenate(fresh))
+            base = total - len(states[-1])
+        if not good:
+            return np.empty(0, dtype=np.int64)
+        where, up, via, dist = np.concatenate(states), np.concatenate(parent), np.concatenate(by), np.concatenate(cost)
+        good = np.asarray(good)                                  # in the order of their cost
+        if len(good) > most:                                     # the cheapest are all close to the macro itself: half of the room
+            pair = (where[good, 0].astype(np.int64) * n + where[good, 1]).ravel()      # goes to the cheapest for every way a
+            order = np.argsort(pair, kind="stable")                                    # sticker can go from place to place
+            first, size = _runs(pair[order])
+            rank = np.empty(len(pair), dtype=np.int64)
+            rank[order] = np.arange(len(pair)) - np.repeat(first, size)
+            rank = rank.reshape(len(good), -1).min(axis=1)
+            far = np.argsort(rank, kind="stable")
+            good = good[np.unique(np.r_[np.arange(most // 2), far[far >= most // 2][:most - most // 2]])]
+        tables = np.tile(np.arange(n, dtype=np.int16), (len(good), 1))
+        np.put_along_axis(tables, where[good, 0].astype(np.int64), where[good, 1], axis=1)
+        macro, words = self.word(row), []
+        for i in good:
+            setup: tuple[int, ...] = ()
+            while up[i] >= 0:
+                setup, i = setup + names[via[i]], up[i]
+            words.append(setup + macro + self.ball.back(setup))
+        return self.add_words(words, tables, self.cost[row] + 2 * dist[good])
+
     def agree(self, fixed: Sequence[int], rows: np.ndarray | None = None, pure: bool = False, max_pairs: int = 200_000,
               partners: int = 6, key: np.ndarray | None = None) -> np.ndarray:
         """Elements that keep the kinds ``fixed`` looking solved (``pure``: every piece in its place): each element of ``rows``
