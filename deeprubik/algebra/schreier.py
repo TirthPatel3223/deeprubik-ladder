@@ -167,6 +167,25 @@ class Chain:
         keep = [g for g, lev in zip(self.gens, self.level) if lev >= points]
         return np.asarray(keep, dtype=np.int32).reshape(-1, self.n)
 
+    def few_generators(self) -> list[np.ndarray]:
+        """A strong generating set with few elements: per level the representatives that the deeper ones do not make up for."""
+        kept: list[np.ndarray] = []
+        for j in range(len(self.full_base) - 1, -1, -1):
+            reached = {int(self.full_base[j])}
+            for rep in self.trans[j]:
+                x = int(rep[self.full_base[j]])
+                if x in reached:
+                    continue
+                kept.append(rep.copy())
+                todo = list(reached)
+                while todo:
+                    p = todo.pop()
+                    for g in kept:
+                        if int(g[p]) not in reached:
+                            reached.add(int(g[p]))
+                            todo.append(int(g[p]))
+        return kept
+
     def with_images(self, images: Sequence[int]) -> np.ndarray | None:
         """An element that takes the first base points to ``images``, or None if there is none."""
         out = np.arange(self.n, dtype=np.int32)

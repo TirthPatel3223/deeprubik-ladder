@@ -40,6 +40,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from deeprubik.algebra.schreier import Chain
 from deeprubik.algebra.structure import Feature
 from deeprubik.ladder.quotient import Quotient
 
@@ -104,6 +105,25 @@ def _orbit_ids(n: int, gens: Sequence[np.ndarray]) -> np.ndarray:
     return ids
 
 
+def _all_in(perms: Sequence[np.ndarray], base: Sequence[int], strong: Sequence) -> bool:
+    """Do all permutations sift through the stabiliser chain (sympy's) to the identity?"""
+    from sympy.combinatorics.util import _distribute_gens_by_base, _orbits_transversals_from_bsgs
+
+    left = np.asarray(perms, dtype=np.int64)
+    n = left.shape[1]
+    _, transversals = _orbits_transversals_from_bsgs(base, _distribute_gens_by_base(base, strong))
+    for b, reps in zip(base, transversals, strict=True):
+        back = np.zeros((n, n), dtype=np.int64)                  # of the representative that takes b to x, the inverse
+        known = np.zeros(n, dtype=bool)
+        for x, u in reps.items():
+            back[int(x)], known[int(x)] = np.argsort(u.array_form), True
+        at = left[:, int(b)]
+        if not known[at].all():
+            return False
+        left = np.take_along_axis(back[at], left, axis=1)
+    return bool((left == np.arange(n)).all())
+
+
 class GoalChain:
     """A permutation group on points (each generator an array: point p goes to ``perm[p]``), with an exact
     stabiliser chain (deterministic Schreier-Sims) whose base starts with the goal points ``goal``.
@@ -135,9 +155,17 @@ class GoalChain:
         uniq = {np.asarray(p, dtype=np.int64).tobytes(): np.asarray(p, dtype=np.int64) for p in gens}
         self.gens = list(uniq.values())
         self.degree = int(degree if degree is not None else (len(self.gens[0]) if self.gens else int(self.goal.max()) + 1))
-        perms = [Permutation(p.tolist()) for p in self.gens] or [Permutation(self.degree - 1)]
-        group = PermutationGroup(perms)
-        base, strong = group.schreier_sims_incremental(base=[int(p) for p in self.goal])
+        start = [int(p) for p in self.goal]
+        base, strong = None, None
+        if len(self.gens) > 4:
+            # sympy's time grows with the generators: give it a few that a fast chain says are enough, and check that they are
+            few = [Permutation(p.tolist()) for p in Chain(self.gens, start).few_generators()]
+            base, strong = PermutationGroup(few).schreier_sims_incremental(base=start)
+            if not _all_in(self.gens, base, strong):
+                base = None
+        if base is None:
+            perms = [Permutation(p.tolist()) for p in self.gens] or [Permutation(self.degree - 1)]
+            base, strong = PermutationGroup(perms).schreier_sims_incremental(base=start)
         if [int(b) for b in base[:len(self.goal)]] != [int(p) for p in self.goal]:
             raise ValueError("the stabiliser chain does not start at the goal's points")
         distr = _distribute_gens_by_base(base, strong)
