@@ -16,7 +16,7 @@ Tables are in gather form, as in ``deeprubik.algebra.perm_model``: ``t[p]`` is t
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -473,56 +473,101 @@ def pure_macros(pool: Pool, first: int = 100_000, second: int = 400, per_mask: i
     return have
 
 
-def stabiliser_words(pool: Pool, base: Sequence[int], free: np.ndarray, moves: np.ndarray, want: int = 300, seconds: float = 40.0,
-                     seed: int = 0) -> np.ndarray:
+def _shorter(word: tuple[int, ...], inverse: Sequence[int]) -> tuple[int, ...]:
+    """The word without neighbours that undo each other."""
+    out: list[int] = []
+    for m in word:
+        if out and inverse[m] == out[-1]:
+            out.pop()
+        else:
+            out.append(m)
+    return tuple(out)
+
+
+def stabiliser_words(pool: Pool, base: Sequence[int], free: np.ndarray, moves: np.ndarray, enough: Callable[[np.ndarray], bool],
+                     want: int = 400, seconds: float = 40.0, seed: int = 0) -> np.ndarray:
     """Elements that hold every place of ``base``, with words, and move something of ``free``: Schreier's generators, by Minkwitz's
     method. For every base place and every place its sticker can get to, the cheapest known element that takes it there and holds the
     base places before is kept; an element followed by the inverses of these holds the whole base. Every element of the stabiliser is
-    a product of such remainders, so with enough of them nothing is missed. Returns the pool rows of the remainders."""
-    ball, gen_cost = pool.ball, pool.ball.move_cost
+    a product of such remainders. Words would double from place to place, so they are given up beyond a limit, which rises only while
+    too little is found, and the known elements are combined again and again to find cheaper ones. ``enough`` tells whether elements
+    (image form) generate all there is. Returns the pool rows."""
+    ball, price = pool.ball, [int(c) for c in pool.ball.move_cost]
+    inverse = [int(ball.back((m,))[0]) for m in range(len(price))]
     rng = np.random.default_rng(seed)
     base = [int(b) for b in base]
     best: list[dict[int, tuple[int, np.ndarray, tuple[int, ...]]]] = [{} for _ in base]
     found: dict[bytes, tuple[int, np.ndarray, tuple[int, ...]]] = {}
     start, n = time.time(), ball.n
-    cheap = np.arange(1, len(ball))
-    images = {int(r): np.argsort(pool.tables[r]).astype(np.int32) for r in moves}
+    limit = 60.0 * max(1, int(np.median(price)))
 
-    def source(i: int) -> tuple[np.ndarray, tuple[int, ...]]:
-        if i % 3 and i < 2 * len(cheap):
-            r = int(cheap[i // 3 * 2 + i % 3 - 1]) if i < len(cheap) else int(rng.choice(cheap))
-            return np.argsort(pool.tables[r]).astype(np.int32), ball.word(r)
-        image, word = np.arange(n, dtype=np.int32), ()
-        for r in rng.choice(moves, 2 + int(rng.integers(0, 12))):
-            image, word = images[int(r)][image], word + pool.word(int(r))
-        return image, word
+    def back(image: np.ndarray) -> np.ndarray:
+        out = np.empty(n, dtype=np.int32)
+        out[image] = np.arange(n, dtype=np.int32)
+        return out
 
-    i = 0
-    while len(found) < want and time.time() - start < seconds:
-        image, word = source(i)
-        i += 1
-        for level, b in enumerate(base):
+    def sift(image: np.ndarray, word: tuple[int, ...], level: int) -> None:
+        for j in range(level, len(base)):
+            b = base[j]
             x = int(image[b])
             if x == b:
                 continue
-            cost = int(gen_cost[list(word)].sum())
-            have = best[level].get(x)
+            word = _shorter(word, inverse)
+            cost = sum(price[m] for m in word)
+            if cost > limit:
+                return
+            have = best[j].get(x)
             if have is None or cost < have[0]:
-                best[level][x] = (cost, image, word)
-                back = np.argsort(image).astype(np.int32)
-                y = int(back[b])
-                if y not in best[level] or cost < best[level][y][0]:
-                    best[level][y] = (cost, back, ball.back(word))
+                best[j][x] = (cost, image, word)
+                other = back(image)
+                y = int(other[b])
+                if y not in best[j] or cost < best[j][y][0]:
+                    best[j][y] = (cost, other, ball.back(word))
                 if have is None:
+                    return
+            image, word = back(have[1])[image], word + ball.back(have[2])
+        if (image[free] != free).any():
+            word = _shorter(word, inverse)
+            cost = sum(price[m] for m in word)
+            key = image.tobytes()
+            if cost <= limit and (key not in found or cost < found[key][0]):
+                found[key] = (cost, image, word)
+
+    images = {int(r): back(pool.tables[r]) for r in moves}
+    plain, last = min(len(ball) - 1, 20_000), 0
+    turn, whole = 0, False
+    while time.time() - start < seconds:
+        turn += 1
+        if turn == 1:                                            # the cheap words
+            for r in range(1, plain + 1):
+                sift(back(pool.tables[r]), ball.word(r), 0)
+                if r % 256 == 0 and time.time() - start > seconds / 3:
                     break
-                have = (have[0], have[1], have[2])               # go on with what the dearer one makes of it
-            image, word = np.argsort(have[1]).astype(np.int32)[image], word + ball.back(have[2])
         else:
-            if (image[free] != free).any():
-                key, cost = image.tobytes(), int(gen_cost[list(word)].sum())
-                if key not in found or cost < found[key][0]:
-                    found[key] = (cost, image, word)
+            for _ in range(500):                                 # and words of all moves alike
+                image, word = np.arange(n, dtype=np.int32), ()
+                for r in rng.choice(moves, 2 + int(rng.integers(0, 12))):
+                    image, word = images[int(r)][image], word + pool.word(int(r))
+                sift(image, word, 0)
+        for j in range(len(base)):                               # products of the known ones hold the places before, too
+            known = sorted(best[j].values(), key=lambda e: e[0])
+            pairs = [(e, f) for e in known[:12] for f in known[:12]]
+            if len(known) > 12:
+                pairs += [(known[int(i)], known[int(k)]) for i, k in rng.integers(0, len(known), (40, 2))]
+            for e, f in pairs:
+                sift(f[1][e[1]], e[2] + f[2], j)
+            if time.time() - start > seconds:
+                break
+        whole = whole or bool(found) and enough(np.asarray([image for _, image, _ in found.values()]))
+        if whole and len(found) >= want and turn >= 4:
+            break
+        if not whole and turn >= 3 or len(found) < 1.2 * last + 10:  # hardly anything new under this limit
+            limit *= 1.5
+        last = len(found)
     if not found:
         return np.empty(0, dtype=np.int64)
-    cost, image, word = zip(*found.values())
+    some = sorted(found.values(), key=lambda e: e[0])
+    if len(some) > 3000:
+        some = some[:2500] + some[2500::max(1, len(some) // 500)]
+    cost, image, word = zip(*some)
     return pool.add_words(word, np.argsort(np.asarray(image), axis=1), np.asarray(cost))

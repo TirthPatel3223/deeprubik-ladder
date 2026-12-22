@@ -331,8 +331,10 @@ class _Designer:
         free = Chain(self.images, base=base.tolist()).stabiliser_generators(len(base)) if len(base) else self.images
         free = np.unique(at[free[:, points]], axis=0).astype(np.int32)
         both = Chain(np.concatenate([acts, unseen])) if len(unseen) else Chain(acts)
-        inside = members(both, free)
         own, normal = Chain(acts), True
+        if members(own, free).all():
+            return True, "all that is left"
+        inside = members(both, free)
         for g in np.concatenate([free, unseen]):                 # g a g^-1 for every action a
             back = np.argsort(g)
             normal = normal and bool(members(own, g[acts[:, back]].astype(np.int32)).all())
@@ -498,7 +500,17 @@ class _Designer:
         """Elements that keep the earlier rungs, by Schreier's lemma. Unlike commutators they do everything the earlier rungs leave
         free, also on kinds of three or four pieces and on kinds that nearly every word moves in step with others."""
         pool = self.pool
-        found = self.keeping(stabiliser_words(pool, self.points(self.done), self.points(self.open), self.first_moves()))
+        held, points = self.points(self.done), self.points(self.open)
+        at = np.full(self.model.n, -1, dtype=np.int64)
+        at[points] = np.arange(len(points))
+        free = Chain(self.images, base=held.tolist()).stabiliser_generators(len(held))
+        order = Chain(at[free[:, points]].astype(np.int32)).order
+
+        def enough(images: np.ndarray) -> bool:
+            few = images if len(images) <= 400 else images[np.random.default_rng(0).choice(len(images), 400, replace=False)]
+            return Chain(at[few[:, points]].astype(np.int32)).order == order
+
+        found = self.keeping(stabiliser_words(pool, held, points, self.first_moves(), enough))
         if not len(found):
             return found
         best = found[np.argsort(pool.cost[found], kind="stable")][:60]
