@@ -112,6 +112,6 @@ the error with the exchanges in the first version of the proof above.
   needed to tell the states apart and to put the wrong pieces right, times their mean cost. A trained network prefers cheap
   macros, and may do better; a poorly trained one will do worse.
 - **Nothing was trained.** Mixing and size are mostly inside the range that has trained before, which is no guarantee. Outside
-  it: the Sunminx (a rung that mixes in 233 actions), mf8-sun-cube (89), Bagua (61) and Gigaminx (58) in mixing, and the
+  it: the Sunminx (a rung that mixes in 233 actions), Petaminx (107), Teraminx (96), mf8-sun-cube (89), Bagua (61) and Gigaminx (58) in mixing, and the
   tied rungs of geared-mixup (2^103 states) and the Maltese (2^99.5) in size.
 - A macro counts as one action for the network but costs up to 100 moves on the puzzles with long loops. Those ladders stay long.

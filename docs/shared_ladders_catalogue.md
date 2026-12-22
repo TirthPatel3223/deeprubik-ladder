@@ -2,19 +2,19 @@
 
 Written by `python -m deeprubik shared --report`; do not edit. What the columns mean is in shared_ladders.md.
 
-- 153 puzzles, 153 with a ladder that is proven complete; 608 rungs, 395 of them learned, the others exact tables.
-- Rungs per puzzle: 1 on 14, 2 on 30, 3 on 34, 4 on 35, 5 on 20, 6 on 4, 7 on 7, 8 on 4, 9 on 1, 10 on 1, 17 on 2, 34 on 1.
-- The learned rungs are of 133 types. 305 of the 395 are of a type that another puzzle has too; 67 of the 123 puzzles that need a network have only such rungs.
+- 154 puzzles, 154 with a ladder that is proven complete; 665 rungs, 452 of them learned, the others exact tables.
+- Rungs per puzzle: 1 on 14, 2 on 30, 3 on 34, 4 on 35, 5 on 20, 6 on 4, 7 on 7, 8 on 4, 9 on 1, 10 on 1, 17 on 2, 34 on 1, 57 on 1.
+- The learned rungs are of 133 types. 362 of the 452 are of a type that another puzzle has too; 68 of the 124 puzzles that need a network have only such rungs.
 
 ## Families
 
 | Family | Puzzles | Rungs | Learned | Types | Bits of the learned | Mixed in |
 |---|---|---|---|---|---|---|
-| centre | 93 | 188 | 161 | 46 | 27-100 | 7-233 |
-| wing | 104 | 159 | 136 | 47 | 24-76 | 5-43 |
-| corner+ | 72 | 80 | 47 | 16 | 28-103 | 2-38 |
+| centre | 94 | 225 | 198 | 46 | 27-100 | 7-233 |
+| wing | 105 | 174 | 151 | 47 | 24-76 | 5-44 |
+| corner+ | 73 | 82 | 49 | 16 | 28-103 | 2-38 |
 | corner | 77 | 80 | 12 | 11 | 29-67 | 8-39 |
-| edge+ | 56 | 67 | 38 | 13 | 24-69 | 3-40 |
+| edge+ | 57 | 70 | 41 | 13 | 24-69 | 3-40 |
 | face | 34 | 34 | 2 | 2 | 28-41 | 25-26 |
 | spin | 20 | 20 | 0 | 0 |  |  |
 | block | 15 | 15 | 2 | 1 | 29-29 | 7-9 |
@@ -32,35 +32,35 @@ Written by `python -m deeprubik shared --report`; do not edit. What the columns 
 | wing | 8s2f2t1 + 8s2f2t1 | 31 | 8 | cuboid-2x2x6, cuboid-3x3x13-ii, cuboid-3x3x15-i, cuboid-3x3x4, cuboid-3x3x5, cuboid-3x3x5-cubic and 2 more |
 | wing | 12s2f2t1 | 29 | 7 | dayan-biyiniao, lanlan-mosaic-cube, limcube-discrete-pyraminx, master-pyraminx, mf8-quantum-cube-v2, mf8-quantum-cube-v4 and 1 more |
 | wing | 8s2f2t1 + 8s2f2t1 + 8s2f2t1 + 8s2f2t1 | 61 | 7 | cuboid-3x3x17-ii, cuboid-3x3x8, cuboid-3x3x9, cuboid-3x3x9-cubic, cuboid-3x3x9-ii, cuboid-4x4x6 and 1 more |
+| corner+ | 20s3f3t3 | 45 | 6 | gigaminx, megaminx, megaminx-faces, mf8-sunminx, petaminx, teraminx |
+| corner+ | 20s3f3t3 | 48 | 6 | gigaminx, megaminx, megaminx-faces, mf8-sunminx, petaminx, teraminx |
+| edge+ | 30s2f2t2 | 46 | 6 | gigaminx, megaminx, megaminx-faces, mf8-sunminx, petaminx, teraminx |
 | wing | 8s2f2t1 + 8s2f2t1 + 8s2f2t1 | 46 | 6 | cuboid-3x3x15-ii, cuboid-3x3x17-i, cuboid-3x3x6, cuboid-3x3x7, cuboid-3x3x7-cubic, cuboid-5x5x3 |
+| centre | 60s1f1t1 x5 | 58 | 5 | gigaminx, master-kilominx, mf8-sunminx, petaminx, teraminx |
+| centre | 60s1f1t1 x5 | 65 | 5 | gigaminx, master-kilominx, mf8-sunminx, petaminx, teraminx |
+| centre | 60s1f1t1 x5 | 66 | 5 | gigaminx, master-kilominx, mf8-sunminx, petaminx, teraminx |
 | centre | 8s1f1t1 x2 + 8s1f1t1 x2 + 8s1f1t1 x2 | 34 | 5 | cuboid-3x3x10-i, cuboid-3x3x8, cuboid-3x3x9, cuboid-3x3x9-cubic, gear-5x5 |
-| corner+ | 20s3f3t3 | 45 | 5 | gigaminx, megaminx, megaminx-faces, mf8-sunminx, teraminx |
-| corner+ | 20s3f3t3 | 48 | 5 | gigaminx, megaminx, megaminx-faces, mf8-sunminx, teraminx |
-| edge+ | 30s2f2t2 | 46 | 5 | gigaminx, megaminx, megaminx-faces, mf8-sunminx, teraminx |
 | wing | 12s2f2t1 + 12s2f2t1 | 58 | 5 | dayan-7x7-skewb, elite-skewb, lanlan-mosaic-cube, mfjs-meilong-polaris, tangram_extreme |
-| centre | 60s1f1t1 x5 | 58 | 4 | gigaminx, master-kilominx, mf8-sunminx, teraminx |
-| centre | 60s1f1t1 x5 | 65 | 4 | gigaminx, master-kilominx, mf8-sunminx, teraminx |
-| centre | 60s1f1t1 x5 | 66 | 4 | gigaminx, master-kilominx, mf8-sunminx, teraminx |
 | wing | 4s2f2t1 + 8s2f2t1 + 8s2f2t1 + 8s2f2t1 | 50 | 4 | cuboid-3x3x11-ii, cuboid-3x3x13-ii, cuboid-3x3x15-ii, cuboid-3x3x17-ii |
+| wing | 60s2f2t1 | 52 | 4 | gigaminx, master-kilominx, petaminx, teraminx |
+| wing | 60s2f2t1 | 55 | 4 | gigaminx, master-kilominx, petaminx, teraminx |
+| wing | 60s2f2t1 | 56 | 4 | gigaminx, master-kilominx, petaminx, teraminx |
+| wing | 60s2f2t1 | 57 | 4 | gigaminx, master-kilominx, petaminx, teraminx |
 | wing | 8s2f2t1 + 8s2f2t1 + 8s2f2t1 + 8s2f2t1 + 8s2f2t1 | 76 | 4 | cuboid-3x3x11-i, cuboid-3x3x13-i, cuboid-3x3x15-i, cuboid-3x3x17-i |
 | centre | 24s1f0t1 x4 | 52 | 3 | curvy_copter_home, curvy_copter_plus_home, skewby_copter_plus_home |
 | centre | 48s1f1t1 x8 | 55 | 3 | dayan-bagua-cube, mf8-sun-cube, mf8-sun-cube-bandaged |
 | centre | 48s1f1t1 x8 | 56 | 3 | dayan-bagua-cube, mf8-sun-cube, mf8-sun-cube-bandaged |
+| centre | 60s1f1t1 x5 | 41 | 3 | gigaminx, petaminx, teraminx |
+| centre | 60s1f1t1 x5 | 44 | 3 | gigaminx, petaminx, teraminx |
+| centre | 60s1f1t1 x5 | 49 | 3 | gigaminx, petaminx, teraminx |
+| centre | 60s1f1t1 x5 | 55 | 3 | gigaminx, petaminx, teraminx |
 | corner+ | 8s3f0t3 | 28 | 3 | curvy_copter_home, curvy_copter_plus_home, skewby_copter_plus_home |
 | wing | 16s2f2t1 | 44 | 3 | 4x4x3-mixup, 4x4x3-mixup-plus, cuboid-3x3x5-crossoid |
-| wing | 60s2f2t1 | 52 | 3 | gigaminx, master-kilominx, teraminx |
-| wing | 60s2f2t1 | 55 | 3 | gigaminx, master-kilominx, teraminx |
-| wing | 60s2f2t1 | 56 | 3 | gigaminx, master-kilominx, teraminx |
-| wing | 60s2f2t1 | 57 | 3 | gigaminx, master-kilominx, teraminx |
 | block | 12s4f4t1 | 29 | 2 | tangram_extreme, yuxin-multi-skewb-cube |
 | centre | 12s1f1t1 x2 + 12s1f1t1 x2 + 12s1f1t1 x2 | 69 | 2 | dayan-7x7-skewb, elite-skewb |
 | centre | 12s1f1t1 x3 + 12s1f1t1 x3 | 37 | 2 | cuboid-3x3x7-roadblock-v2, limcube-discrete-pyraminx |
 | centre | 12s1f1t1 x4 + 12s1f1t1 x4 + 8s1f1t1 x2 + 8s1f1t1 x2 + 8s1f1t1 x2 | 69 | 2 | cuboid-3x3x15-ii, cuboid-3x3x17-ii |
 | centre | 24s2f1t1 x4 | 52 | 2 | lanlan-master-clover-cube, mf8-twins-skewb |
-| centre | 60s1f1t1 x5 | 41 | 2 | gigaminx, teraminx |
-| centre | 60s1f1t1 x5 | 44 | 2 | gigaminx, teraminx |
-| centre | 60s1f1t1 x5 | 49 | 2 | gigaminx, teraminx |
-| centre | 60s1f1t1 x5 | 55 | 2 | gigaminx, teraminx |
 | corner | 12s3f3t1 | 29 | 2 | cuboid-3x3x5-t-cube, cuboid-3x3x5-trio |
 | corner+ | 19s3f3t3 | 43 | 2 | kilominx, master-kilominx |
 | corner+ | 19s3f3t3 | 44 | 2 | kilominx, master-kilominx |
@@ -215,6 +215,7 @@ Written by `python -m deeprubik shared --report`; do not edit. What the columns 
 | mfjs-meilong-skewb-mixup-3 | 392 | 5 | 3 | dear | yes | face (t) > centre > centre > centre > corner+ (t) |
 | moyu-puppet-cube-1 | 90 | 2 | 1 | dear | yes | edge+ > corner (t) |
 | moyu-puppet-cube-2 | 74 | 2 | 1 | dear | yes | edge+ > corner (t) |
+| petaminx | 4325 | 57 | 57 | centres first | yes | centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > edge+ > edge+ > edge+ > wing > wing > wing > wing > wing > wing > wing > wing > wing > wing > wing > wing > wing > wing > wing > corner+ > corner+ |
 | pg_2x2x2 | 12 | 1 | 0 | dear | yes | corner+ (t) |
 | pg_3x3x3 | 55 | 2 | 2 | dear | yes | edge+ > corner+ |
 | pg_4x4x4 | 168 | 4 | 3 | dear | yes | wing > wing > centre > corner+ (t) |
