@@ -39,6 +39,7 @@ class SharedConfig:
     actions: int = 160                # macros per rung to start from
     ball: int = 100_000               # words in the ball
     ball_bytes: float = 2e8           # and its size at most
+    pool_bytes: float = 8e8           # macros that no rung may need any more are forgotten beyond this
     rare: float = 0.1                 # a class that fewer of a learned rung's macros change than this is left to bridge words
     tied_bits: float = 4.0
 
@@ -62,6 +63,7 @@ class SharedLadder:
     kinds: list[Kind]
     names: list[str]
     exact: bool                       # the puzzle's group is all the cores and their classes, so that the proofs hold
+    order: str = "dear"
     notes: list[str] = field(default_factory=list)
 
     @property
@@ -245,7 +247,6 @@ class _Designer:
         elif effort == 4:
             few = self.kept[np.argsort(pool.cost[self.kept], kind="stable")][:150]
             a, b = np.repeat(few, len(few)), np.tile(few, len(few))
-            t = np.take_along_axis(pool.tables[a], pool.tables[b].astype(np.int64), axis=1)
             t = np.take_along_axis(pool.tables[a], inverse_rows(pool.tables[b]).astype(np.int64), axis=1)
             self.kept = np.r_[self.kept, self.keeping(pool.add(Pool.DIVIDE, a, b, pool.cost[a] + pool.cost[b], t))]
         else:
@@ -267,6 +268,7 @@ class _Designer:
         ball = np.arange(len(pool.ball))
         p = self.points(self.done)
         new.append(pool.agree([], rows=ball, key=self.key(ball, p, self.look), max_pairs=pairs))
+        pairs = int(pairs / max(1.0, len(self.steps) / 6))
         if len(self.steps) > 1:
             rows = np.arange(1, len(pool))
             bad = np.asarray([self.changed(rows, q, s) for q, s in self.steps])           # (rungs, rows)
@@ -277,6 +279,15 @@ class _Designer:
                     new.append(pool.agree([], rows=old, key=self.key(old, q, s), max_pairs=pairs))
         everything = np.arange(1, len(pool))
         self.kept = self.keeping(everything)
+        if pool.tables.nbytes > self.cfg.pool_bytes:
+            most = int(self.cfg.pool_bytes / 4 / pool.tables.shape[1])
+            cheap = self.kept[np.argsort(pool.cost[self.kept], kind="stable")][:most]
+            new = pool.compact(np.concatenate([cheap, *self.own.values(), *(np.asarray(v, dtype=np.int64)[:2000] for v in self.pure.values())]))
+            old = np.flatnonzero(new >= 0)
+            self._vectors = self._vectors[old[old < len(self._vectors)]] if len(self._vectors) else self._vectors
+            self.kept = np.unique(new[cheap])
+            self.own = {k: new[v] for k, v in self.own.items()}
+            self.pure = {k: new[np.asarray(v, dtype=np.int64)][:2000] for k, v in self.pure.items()}
 
     def changed(self, rows: np.ndarray, points: np.ndarray, seen: np.ndarray) -> np.ndarray:
         out = np.zeros(len(rows), dtype=bool)
@@ -665,18 +676,46 @@ class Need:
         return math.log2(whole // Lattice(self.width, self.relations + [list(v) for v in vectors]).index)
 
 
+ORDERS = ("dear", "cheap", "found", "back")
+
+
+def best_shared(model: PointModel, structure: Structure, normals: np.ndarray | None = None, cfg: SharedConfig | None = None,
+                log: Callable[[str], None] | None = None, orders: Sequence[str] = ORDERS, gain: float = 0.9) -> SharedLadder:
+    """The template's ladder in the best order of the kinds within each family. The families and their order never change; only which
+    kinds of one family come first does. The first order is the rule, another one has to make the solutions ``gain`` times as long."""
+    log, best, seen = log or (lambda text: None), None, set()
+    for order in orders:
+        try:
+            new = design_shared(model, structure, normals, cfg, log, order, seen=seen)
+        except RuntimeError as err:
+            log(f"order {order}: {err}")
+            continue
+        if new is None:                                          # the same rungs as an order before
+            continue
+        if best is None or (new.complete, -new.moves) > (best.complete, -best.moves * (gain if new.complete == best.complete else 1)):
+            best = new
+    if best is None:
+        raise RuntimeError("no order of the kinds gives a ladder")
+    return best
+
+
 def design_shared(model: PointModel, structure: Structure, normals: np.ndarray | None = None, cfg: SharedConfig | None = None,
                   log: Callable[[str], None] | None = None, order: str = "dear",
-                  template: Sequence[str] = TEMPLATE) -> SharedLadder:
+                  template: Sequence[str] = TEMPLATE, seen: set | None = None) -> SharedLadder | None:
     """The template's ladder for one puzzle. ``normals`` say which way every sticker's place faces (None: colours stand in).
     ``order`` of the kinds within a family: those that are dear to move alone first ("dear"), last ("cheap"), or as found."""
     cfg, log = cfg or SharedConfig(), log or (lambda text: None)
     d = _Designer(model, structure, normals, cfg, log)
-    alone = [float(d.pool.cost[d.pure[k.index][0]]) if len(d.pure.get(k.index, [])) else 99.0 for k in d.kinds]
+    alone = [float(d.pool.cost[d.pure[k.index][0]]) if len(d.pure.get(k.index, [])) else 1e6 for k in d.kinds]
     alone = {"dear": alone, "cheap": [-x for x in alone], "found": [-k.index for k in d.kinds], "back": [k.index for k in d.kinds]}[order]
     plans = plan_rungs(d.kinds, d.look, d.names, d.together, cfg.first_bits, cfg.macro_bits, template, alone)
+    plan_key = tuple(tuple(sorted((p.kind, tuple(sorted(p.slots))) for p in plan.parts)) for plan in plans)
+    if seen is not None:                                         # tried already?
+        if plan_key in seen:
+            return None
+        seen.add(plan_key)
     log(f"{len(d.kinds)} kinds of piece, {len(plans)} rungs; the group is {'' if d.exact else 'NOT '}all cores and their classes")
-    out = SharedLadder([], d.kinds, d.names, d.exact)
+    out = SharedLadder([], d.kinds, d.names, d.exact, order)
     for i, plan in enumerate(plans):
         r = d.rung(i, plan)
         out.rungs.append(r)

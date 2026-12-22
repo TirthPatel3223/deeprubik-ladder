@@ -394,6 +394,22 @@ class Pool:
         rows = self.add(self.FOLLOW, np.array([a]), np.array([b]), np.array([self.cost[a] + self.cost[b]]), t)
         return int(rows[0]) if len(rows) else int(np.flatnonzero(self.key == self.ball.hash(t)[0])[-1])
 
+    def compact(self, keep: np.ndarray) -> np.ndarray:
+        """Forget every element but the ball's words and ``keep``, whose words are written out. Returns the new row of every old one
+        (-1: forgotten)."""
+        ball = len(self.ball)
+        keep = np.unique(np.asarray(keep, dtype=np.int64))
+        keep = keep[keep >= ball]
+        words = [self.word(int(r)) for r in keep]
+        rows = np.r_[np.arange(ball), keep]
+        new = np.full(len(self), -1, dtype=np.int64)
+        new[rows] = np.arange(len(rows))
+        for name in ("tables", "cost", "op", "a", "b", "key", "mask", "spoils", "looks", "places"):
+            setattr(self, name, getattr(self, name)[rows])
+        self.given = words
+        self.op[ball:], self.a[ball:], self.b[ball:] = self.GIVEN, np.arange(len(words)), -1
+        return new
+
     def add_words(self, words: Sequence[tuple[int, ...]], tables: np.ndarray, cost: np.ndarray) -> np.ndarray:
         """Elements whose words were found elsewhere."""
         a = np.arange(len(self.given), len(self.given) + len(words))
