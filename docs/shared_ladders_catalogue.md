@@ -194,7 +194,7 @@ Complete: proven by the designer. Certificate: proven again by counting states. 
 | geared-mixup | 170 | 2 | 1 | found | yes | yes | proven |  | corner+ (t) > corner+ |
 | gigaminx | 953 | 17 | 17 | centres first | yes |  | proven |  | centre > centre > centre > centre > centre > centre > centre > edge+ > edge+ > edge+ > wing > wing > wing > wing > wing > corner+ > corner+ |
 | kilominx | 34 | 2 | 2 | dear | yes | yes | proven |  | corner+ > corner+ |
-| lanlan-andromeda-cube | 1680 | 7 | 7 | dear | yes | yes | cores | changes | edge+ > wing > wing > wing > wing > centre > corner+ |
+| lanlan-andromeda-cube | 516 | 7 | 7 | dear | yes | yes | cores | changes | edge+ > wing > wing > wing > wing > centre > corner+ |
 | lanlan-butterflower-cube | 196 | 5 | 4 | dear | yes | yes | cores | changes | spin (t) > wing > wing > centre > centre |
 | lanlan-flower-copter | 201 | 5 | 5 | dear | yes | yes | cores | changes | edge+ > centre > centre > centre > corner+ |
 | lanlan-master-clover-cube | 163 | 4 | 3 | dear | yes | yes | cores | changes | spin (t) > centre > centre > centre |

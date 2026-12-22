@@ -34,12 +34,19 @@ merged). For the last two it is evidence and not proof that the loops generate e
 one of them needs its shape restored first, by the complete shape graph or by a shape network as on the Curvy Copter Plus and the
 Skewby Copter Plus. No such network has been trained for the others.
 
-The Sunflower Cube needed a search of its own (`tools/sunflower_loops`, 91 s on the laptop). The random search on its engine met no loop:
-the engine is slow, and the exporter's adapter drops turns that are possible, because it tells a stop by its place in the list, which
-changes with the shape. With the engine's geometry looked up in tables, every shape within five turns can be listed, 1.6 million
-up to rotation. They give 1032 loops of 7 to 10 turns, each replayed on the engine. The loops of 7 and 8 turns already generate
-all that the others do. All of them are moves (`budget` in its `loops.json`), not the first 48 as elsewhere, and that matters: the ladder
-is 203 moves long instead of 543. Nobody has tried this on the other puzzles whose loops were cut off at 48.
+The two puzzles whose loops had to be looked for on the engine, the Sunflower and the Andromeda Cube, have a search of their own
+(`tools/shape_loops`). The random search on the engine is slow, and the exporter's adapter drops turns that are possible, because it
+tells a stop by its place in the list, which changes with the shape. With the engine's geometry looked up in tables, every shape
+within a few turns can be listed, and every loop they give is replayed on the engine:
+
+| | Shapes, up to rotation | Loops | Reachable states | Moves of the ladder | Time |
+|---|---|---|---|---|---|
+| Sunflower | 1.6 million, five turns | 1032 of 7 to 10 turns; none before | 10^39.79 | 203 | 1.5 min |
+| Andromeda | 1.3 million, four turns, and all loops of 9 | 4500, nearly all of 7 to 9; 288 of 8 to 52 before | 10^90.71; 10^90.11 before | 516; 1680 before | 4 min |
+
+All their loops are moves (`budget` in `loops.json`), not the first 48 as elsewhere. With 48 the Sunflower's ladder is 543 moves long.
+**The first Andromeda ladder was proven complete, but for a fourth of the puzzle**: its loops missed two parities. The loops of 7 to 9
+turns give all eight classes of states that are known now without the help of the old ones.
 
 If the moves can turn the whole puzzle, one piece is held still (`whole_turns.py`), so that there is one goal.
 
@@ -143,6 +150,7 @@ own. On the others more loops might add to it:
 - where the group is all the cores and their classes ("cores" in the catalogue), a missing loop can only add a parity or a turn sum,
   or exchange pieces of kinds that were found apart. States with that parity would then not be covered, and nothing else is at stake;
 - on four, dayan-shuangfeiyan, mf8-deceth-cube and the Meilong Skewb Mixup 2 and 3 ("found"), there is no such limit;
+- this has happened: the Andromeda Cube's first loops missed two parities (section 1);
 - a sign that something may be missing is that the group still grew late in the list of loops: after 60% of them or more on
   mfjs-meilong-skewb-mixup-3, mf8-quantum-cube-v1, v2 and v3, mf8-sun-cube-bandaged, 4x4x3-mixup-plus, cuboid-3x5x7-extended,
   dayan-shuangfeiyan and cuboid-3x3x5-trio. Those deserve a larger ball before anything is trained on them.

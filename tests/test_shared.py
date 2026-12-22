@@ -302,3 +302,11 @@ def test_the_sunflower_cube_does_all_that_its_parities_allow() -> None:
     assert puzzle.num_moves >= 1032
     order = Chain(images(build_point_model(puzzle))).order
     assert order == math.factorial(12) * 2 ** 11 * math.factorial(24) * math.factorial(8) // 4
+
+
+@pytest.mark.skipif(not (COLLECTION / "lanlan-andromeda-cube.npz").exists(), reason="the collection is not here")
+def test_the_andromeda_cube_has_the_parities_that_only_more_loops_showed() -> None:
+    """No net twist of the corners, no net flip of the edges, and two sums of parities that stay even: 24 times less than every
+    arrangement of 8 corners, 12 edges and three sets of 24. The 288 loops found first gave a fourth of it."""
+    order = Chain(images(build_point_model(open_puzzle("lanlan-andromeda-cube").build()))).order
+    assert order == math.factorial(8) * 3 ** 8 * math.factorial(12) * 2 ** 12 * math.factorial(24) ** 3 // 24
