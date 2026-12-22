@@ -86,43 +86,36 @@ def exchanges(kinds: Sequence[Kind], units: Sequence[dict[int, np.ndarray]], loo
     return np.asarray(out, dtype=np.int32).reshape(-1, len(points))
 
 
-def unseen_subgroup(images: np.ndarray, kinds: Sequence[Kind], look: np.ndarray, most: int = 100_000,
-                    samples: int = 6000) -> Chain | None:
-    """K, the exchanges of look-alikes that the group of ``images`` contains, exactly. None: too many cases (``most``).
+def unseen_subgroup(images: np.ndarray, kinds: Sequence[Kind], look: np.ndarray, most: int = 1024) -> Chain | None:
+    """K, the exchanges of look-alikes that the group of ``images`` contains, exactly. None: over ``most`` cosets.
 
-    With H any part of K, every exchange is in one coset e H, and lies in the group with all of its coset. H is found by drawing,
-    and the cosets that are left are gone through one by one."""
+    Two exchanges a, b are in one coset of K when a^-1 b lies in the group. The cosets are few, a few parities, and are found by
+    going from one to the next with the generators of all exchanges. By Schreier's lemma the quotients a^-1 b met on the way
+    generate K, and its order is that of all exchanges over the number of cosets."""
     n = images.shape[1]
     everywhere = {k: range(kind.n) for k, kind in enumerate(kinds)}
     everything = exchanges(kinds, find_units(kinds, images), look, np.arange(n), everywhere)
     home = np.arange(n, dtype=np.int32)
     if not len(everything):
         return Chain(home[None])
-    group, all_of_them = Chain(images), Chain(everything)
-    drawn = []
-    for _ in range(samples):
-        e, f = all_of_them.random_element(), all_of_them.random_element()
-        drawn += [e, e[e], np.argsort(e)[np.argsort(f)][e][f]]   # commutators and squares are the likeliest to lie in it
-    sub = np.asarray(drawn, dtype=np.int32)
-    sub = sub[members(group, sub)]
-    part = Chain(sub[:200] if len(sub) else home[None])
-    while len(out := sub[~members(part, sub)] if len(sub) else sub):
-        part = Chain(np.concatenate([np.asarray(part.gens, dtype=np.int32).reshape(-1, n), out[:50]]))
-    if all_of_them.order // part.order > most:
-        return None
-    first = part.coset(home)
-    seen, todo, more = {first.tobytes()}, [first], []
+    group = Chain(images)
+    back, todo, inside = home[None], [home], []                  # the inverses of one exchange per coset
     while todo:
-        e = todo.pop()
+        a = todo.pop()
         for swap in everything:
-            new = part.coset(swap[e])
-            if new.tobytes() not in seen:
-                seen.add(new.tobytes())
+            new = swap[a]
+            quotients = back[:, new]
+            same = np.flatnonzero(members(group, quotients))
+            if len(same):
+                inside.append(quotients[same[0]])
+            elif len(back) == most:
+                return None
+            else:
+                back = np.concatenate([back, np.argsort(new)[None].astype(np.int32)])
                 todo.append(new)
-                if group.contains(new):
-                    more.append(new)
-    if not more:
-        return part
-    whole = Chain(np.concatenate([np.asarray(part.gens, dtype=np.int32).reshape(-1, n), np.asarray(more, dtype=np.int32)]))
-    assert whole.order == part.order * (len(more) + 1)
-    return whole
+    found = np.unique(np.asarray(inside, dtype=np.int32).reshape(-1, n), axis=0)
+    part = Chain(found[:200] if len(found) else home[None])
+    while len(out := found[~members(part, found)] if len(found) else found):
+        part = Chain(np.concatenate([np.asarray(part.gens, dtype=np.int32).reshape(-1, n), out[:50]]))
+    assert part.order * len(back) == Chain(everything).order
+    return part
