@@ -15,6 +15,7 @@ Tables are in gather form, as in ``deeprubik.algebra.perm_model``: ``t[p]`` is t
 """
 from __future__ import annotations
 
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -76,6 +77,7 @@ class WordBall:
 
     def _grow(self, gens: np.ndarray, cost: np.ndarray, inverse: np.ndarray, limit: int, seed: int) -> None:
         self.gens = np.asarray(gens, dtype=np.int16)
+        self.move_cost = np.asarray(cost, dtype=np.int64)
         self.move_inverse = np.asarray(inverse, dtype=np.int64)
         n = self.n = gens.shape[1]
         self.weights = np.random.default_rng(seed).integers(1, 2**63, size=(n, n), dtype=np.uint64)
@@ -214,7 +216,8 @@ class Pool:
     the set of kinds an element moves and ``spoils`` the set that looks wrong after it (a bit per kind); ``looks`` and ``places``
     are the hashes per kind that ``agree`` adds up."""
 
-    WORD, DIVIDE, COMMUTE, CONJUGATE, REPEAT, FOLLOW = range(6)  # a | a b^-1 | a b a^-1 b^-1 | b a b^-1 | a, b times | a b
+    WORD, DIVIDE, COMMUTE, CONJUGATE, REPEAT, FOLLOW, GIVEN = range(7)
+    # a | a b^-1 | a b a^-1 b^-1 | b a b^-1 | a, b times | a b | the word number a of ``given``
 
     def __init__(self, ball: WordBall, kinds: Sequence[Kind], visible: np.ndarray) -> None:
         self.ball, self.kinds, self.visible = ball, list(kinds), np.asarray(visible, dtype=np.int64)
@@ -223,6 +226,7 @@ class Pool:
             self.kind_of[k.points] = i
         self.reps = np.concatenate([k.slots[:, 0] for k in kinds])
         self.tables = ball.tables
+        self.given: list[tuple[int, ...]] = []
         self.cost = ball.cost.astype(np.int64)
         self.op = np.zeros(len(ball), dtype=np.int8)
         self.a = np.arange(len(ball))
@@ -269,6 +273,8 @@ class Pool:
         i, op = int(i), int(self.op[i])
         if op == self.WORD:
             return self.ball.word(int(self.a[i]))
+        if op == self.GIVEN:
+            return self.given[int(self.a[i])]
         if op == self.REPEAT:
             return self.word(self.a[i]) * int(self.b[i])
         a, b, back = self.word(self.a[i]), self.word(self.b[i]), self.ball.back
@@ -388,6 +394,12 @@ class Pool:
         rows = self.add(self.FOLLOW, np.array([a]), np.array([b]), np.array([self.cost[a] + self.cost[b]]), t)
         return int(rows[0]) if len(rows) else int(np.flatnonzero(self.key == self.ball.hash(t)[0])[-1])
 
+    def add_words(self, words: Sequence[tuple[int, ...]], tables: np.ndarray, cost: np.ndarray) -> np.ndarray:
+        """Elements whose words were found elsewhere."""
+        a = np.arange(len(self.given), len(self.given) + len(words))
+        self.given += [tuple(int(m) for m in w) for w in words]
+        return self.add(self.GIVEN, a, np.full(len(words), -1), np.asarray(cost, dtype=np.int64), np.asarray(tables, dtype=np.int16))
+
     def repeat(self, rows: np.ndarray, points: np.ndarray, most: int = 60, keep: int = 4000) -> np.ndarray:
         """Each element repeated until every sticker of ``points`` is home again, where that leaves something else moved."""
         t = self.tables[rows].astype(np.int64)
@@ -459,3 +471,58 @@ def pure_macros(pool: Pool, first: int = 100_000, second: int = 400, per_mask: i
             break
         have = alone()
     return have
+
+
+def stabiliser_words(pool: Pool, base: Sequence[int], free: np.ndarray, moves: np.ndarray, want: int = 300, seconds: float = 40.0,
+                     seed: int = 0) -> np.ndarray:
+    """Elements that hold every place of ``base``, with words, and move something of ``free``: Schreier's generators, by Minkwitz's
+    method. For every base place and every place its sticker can get to, the cheapest known element that takes it there and holds the
+    base places before is kept; an element followed by the inverses of these holds the whole base. Every element of the stabiliser is
+    a product of such remainders, so with enough of them nothing is missed. Returns the pool rows of the remainders."""
+    ball, gen_cost = pool.ball, pool.ball.move_cost
+    rng = np.random.default_rng(seed)
+    base = [int(b) for b in base]
+    best: list[dict[int, tuple[int, np.ndarray, tuple[int, ...]]]] = [{} for _ in base]
+    found: dict[bytes, tuple[int, np.ndarray, tuple[int, ...]]] = {}
+    start, n = time.time(), ball.n
+    cheap = np.arange(1, len(ball))
+    images = {int(r): np.argsort(pool.tables[r]).astype(np.int32) for r in moves}
+
+    def source(i: int) -> tuple[np.ndarray, tuple[int, ...]]:
+        if i % 3 and i < 2 * len(cheap):
+            r = int(cheap[i // 3 * 2 + i % 3 - 1]) if i < len(cheap) else int(rng.choice(cheap))
+            return np.argsort(pool.tables[r]).astype(np.int32), ball.word(r)
+        image, word = np.arange(n, dtype=np.int32), ()
+        for r in rng.choice(moves, 2 + int(rng.integers(0, 12))):
+            image, word = images[int(r)][image], word + pool.word(int(r))
+        return image, word
+
+    i = 0
+    while len(found) < want and time.time() - start < seconds:
+        image, word = source(i)
+        i += 1
+        for level, b in enumerate(base):
+            x = int(image[b])
+            if x == b:
+                continue
+            cost = int(gen_cost[list(word)].sum())
+            have = best[level].get(x)
+            if have is None or cost < have[0]:
+                best[level][x] = (cost, image, word)
+                back = np.argsort(image).astype(np.int32)
+                y = int(back[b])
+                if y not in best[level] or cost < best[level][y][0]:
+                    best[level][y] = (cost, back, ball.back(word))
+                if have is None:
+                    break
+                have = (have[0], have[1], have[2])               # go on with what the dearer one makes of it
+            image, word = np.argsort(have[1]).astype(np.int32)[image], word + ball.back(have[2])
+        else:
+            if (image[free] != free).any():
+                key, cost = image.tobytes(), int(gen_cost[list(word)].sum())
+                if key not in found or cost < found[key][0]:
+                    found[key] = (cost, image, word)
+    if not found:
+        return np.empty(0, dtype=np.int64)
+    cost, image, word = zip(*found.values())
+    return pool.add_words(word, np.argsort(np.asarray(image), axis=1), np.asarray(cost))

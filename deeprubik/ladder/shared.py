@@ -15,6 +15,7 @@ A rung keeps earlier pieces *looking* solved: pieces that look alike may change 
 from __future__ import annotations
 
 import math
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
@@ -26,7 +27,7 @@ from deeprubik.algebra.perm_model import PointModel
 from deeprubik.algebra.schreier import Chain, members
 from deeprubik.algebra.structure import Structure
 from deeprubik.ladder.families import TEMPLATE, RungPlan, families, plan_rungs
-from deeprubik.ladder.macros import Pool, WordBall, inverse_rows, pure_macros
+from deeprubik.ladder.macros import Pool, WordBall, inverse_rows, pure_macros, stabiliser_words
 from deeprubik.ladder.specs import RungSpec
 
 
@@ -90,6 +91,7 @@ class _Designer:
         self.pool = Pool(ball, self.kinds, self.look)
         self.pure = pure_macros(self.pool)
         self._vectors = np.empty((0, 0), dtype=np.int64)
+        self.own: dict[int, np.ndarray] = {}                     # the macros of the rungs made, by kind
         self.price: dict[int, float] = {}                        # moves it takes to put one piece of a finished kind right
         self.steps: list[tuple[np.ndarray, np.ndarray]] = []     # the places of every rung made, and what it looks at
         self.done: dict[int, list[int]] = {}                     # kind -> slots whose pieces are home
@@ -146,7 +148,7 @@ class _Designer:
             rows = self.first_moves()
             got = self.check(rows, need, table)
             wrong = self.wrong(rows, reps, starts, seen)
-        for effort in range(5):
+        for effort in range(6):
             if got is not None:
                 break
             rows = self.candidates(effort, need)
@@ -174,6 +176,7 @@ class _Designer:
             spec.features = [(o, "coset") for o, *_ in spec.features]
         for k in target:
             self.done[k] = ends[k]
+            self.own[k] = np.r_[self.own.get(k, np.empty(0, dtype=np.int64)), chosen]
             self.price[k] = float(costs.mean()) / max(1.0, min(support, 3.0) - 1)
         self.advance(reps, seen)
         return SharedRung(plan, spec, spec.mode, len(spec.action_words), float(costs.mean()), support, float(moves), complete, proof)
@@ -187,16 +190,22 @@ class _Designer:
         return np.unique(order[at])
 
     def features(self, target: dict[int, list[int]], ends: dict[int, list[int]]) -> list[tuple]:
-        """The orbit that shows a kind's pieces best (a piece may have stickers in several), as features of the structure."""
+        """Enough of every kind's orbits (a piece may have stickers in several) that a piece looks right on all of its stickers when it
+        looks right on those: the orbit that rules out most wrong pieces first."""
         out = []
         for k in target:
-            orbits = [int(self.structure.orbit_of_point[o[0]]) for o in self.kinds[k].orbits]
-            slots = self.kinds[k].log2_states
-            best = max(orbits, key=lambda o: (self.structure.feature(o, "full").n_classes, -o))
-            out.append((best, "full"))
-            whole = len({tuple(self.look[r][w].tolist()) for r in self.kinds[k].slots for w in self.kinds[k].turns})
-            if self.structure.feature(best, "full").n_classes < whole and slots > 0:
-                out += [(o, "full") for o in orbits if o != best and self.structure.feature(o, "full").n_classes > 1]
+            kind = self.kinds[k]
+            shown, home = self.look[kind.slots], np.arange(kind.n)
+            orbit = self.structure.orbit_of_point[kind.slots[0]]
+            # wrong[i, j, a, x]: piece j in place i, turned by a, shows a wrong colour with its sticker x
+            wrong = np.stack([shown[None, :, :] != shown[:, None, turn] for turn in kind.turns], axis=2)
+            wrong = wrong[home].reshape(-1, kind.s)
+            left = wrong[wrong.any(axis=1)]
+            while len(left):
+                gain = {int(o): int(left[:, orbit == o].any(axis=1).sum()) for o in np.unique(orbit)}
+                best = max(gain, key=lambda o: (gain[o], -o))
+                out.append((best, "full"))
+                left = left[~left[:, orbit == best].any(axis=1)]
         return out
 
     def wrong(self, rows: np.ndarray, points: np.ndarray, starts: np.ndarray, seen: np.ndarray) -> np.ndarray:
@@ -233,12 +242,14 @@ class _Designer:
             p = self.points(self.done)
             rows = np.arange(1, min(20_000, len(pool.ball)))
             self.kept = np.r_[self.kept, self.keeping(pool.repeat(rows, p))]
-        else:
+        elif effort == 4:
             few = self.kept[np.argsort(pool.cost[self.kept], kind="stable")][:150]
             a, b = np.repeat(few, len(few)), np.tile(few, len(few))
             t = np.take_along_axis(pool.tables[a], pool.tables[b].astype(np.int64), axis=1)
             t = np.take_along_axis(pool.tables[a], inverse_rows(pool.tables[b]).astype(np.int64), axis=1)
             self.kept = np.r_[self.kept, self.keeping(pool.add(Pool.DIVIDE, a, b, pool.cost[a] + pool.cost[b], t))]
+        else:
+            self.kept = np.r_[self.kept, self.made()]
         self.kept = np.unique(self.kept)
         return self.kept[np.argsort(pool.cost[self.kept], kind="stable")][:400_000]
 
@@ -306,18 +317,54 @@ class _Designer:
         at[points] = np.arange(len(points))
         return np.argsort(at[self.pool.tables[rows][:, points]], axis=1).astype(np.int32)
 
-    def least(self, points: np.ndarray) -> float:
-        """log2 of what the elements that hold every earlier piece in its place do on the rung's open places: its actions must do this
-        at least."""
-        def order(p: np.ndarray) -> float:
-            at = np.full(self.model.n, -1, dtype=np.int64)
-            at[p] = np.arange(len(p))
-            return math.log2(Chain(at[self.images[:, p]].astype(np.int32)).order) if len(p) else 0.0
+    def covers(self, rows: np.ndarray, points: np.ndarray) -> tuple[bool, str]:
+        """For a puzzle outside the theory: do the actions A reach whatever the elements do that hold every earlier piece in place?
+        They do when those elements lie in the group of A and the invisible exchanges Y of look-alikes, and A is normal in it, so that
+        it is the product A Y."""
+        at = np.full(self.model.n, -1, dtype=np.int64)
+        at[points] = np.arange(len(points))
+        acts = self.restricted(rows, points)
+        unseen = self.exchanges(points)
+        base = self.points({k: list(range(self.kinds[k].n)) for k in self.done if k not in self.target})
+        held = [k for k in self.target if self.done.get(k)]
+        base = np.sort(np.r_[base, self.points({k: self.done[k] for k in held})]).astype(int)
+        free = Chain(self.images, base=base.tolist()).stabiliser_generators(len(base)) if len(base) else self.images
+        free = np.unique(at[free[:, points]], axis=0).astype(np.int32)
+        both = Chain(np.concatenate([acts, unseen])) if len(unseen) else Chain(acts)
+        inside = members(both, free)
+        own, normal = Chain(acts), True
+        for g in np.concatenate([free, unseen]):                 # g a g^-1 for every action a
+            back = np.argsort(g)
+            normal = normal and bool(members(own, g[acts[:, back]].astype(np.int32)).all())
+        if inside.all() and normal:
+            return True, "all that is left, with look-alikes exchanged"
+        return False, f"{int((~inside).sum())} of {len(free)} generators of what is left are outside" if not inside.all() else \
+            "not normal: cannot be decided this way"
 
-        kinds = {k: range(self.kinds[k].n) for k in self.done}
-        before = self.points({k: list(s) for k, s in kinds.items() if k not in self.target})
-        whole = np.sort(np.concatenate([before, *[self.kinds[k].points for k in self.target]]))
-        return order(whole) - order(before) if not any(k in self.done for k in self.target) else 0.0
+    def exchanges(self, points: np.ndarray) -> np.ndarray:
+        """What can be done on the rung's open places without anybody seeing it, as permutations of ``points`` (image form)."""
+        at = np.full(self.model.n, -1, dtype=np.int64)
+        at[points] = np.arange(len(points))
+        out, look = [], self.look
+        for k, slots in self.open.items():
+            kind, seen = self.kinds[k], {}
+            for i in slots:
+                a = kind.slots[i]
+                for w in kind.turns[1:]:
+                    if (look[a] == look[a[w]]).all():
+                        g = np.arange(len(points))
+                        g[at[a]] = at[a[w]]
+                        out.append(g)
+                for j, b in seen.items():
+                    w = next((w for w in kind.turns if (look[a] == look[b[w]]).all()), None)
+                    if w is not None:
+                        g = np.arange(len(points))
+                        g[at[a]], g[at[b[w]]] = at[b[w]], at[a]
+                        out.append(g)
+                        break
+                else:
+                    seen[i] = a
+        return np.asarray(out, dtype=np.int32).reshape(-1, len(points))
 
     def check(self, rows: np.ndarray, need: "Need", table: bool, more: np.ndarray | None = None):
         """Grow ``rows`` with elements of ``more`` until they generate the core and, with bridge words, all classes that are left."""
@@ -338,7 +385,7 @@ class _Designer:
                 rows, dropped = [r for r in rows if r not in set(odd)], odd
         full = False
         rng = np.random.default_rng(0)
-        for _ in range(40):
+        for _ in range(100):
             chain = Chain(self.restricted(np.asarray(rows), points))
             have = math.log2(chain.order)
             if self.exact:
@@ -347,7 +394,7 @@ class _Designer:
                 full = have > want - 1e-4
             else:
                 want = math.nan
-                full = len(more) == 0 or bool(members(chain, self.restricted(more[:3000], points)).all())
+                full = len(more) == 0
             if full or not len(more):
                 break
             pick = more[:6000]
@@ -357,14 +404,13 @@ class _Designer:
                 same = np.asarray([r for r in out[:400] if cls(r) in mine], dtype=np.int64)
                 out = same if len(same) else out
             if not len(out):
-                more = more[6000:]
+                more = more[6000:]                              # these are all in the group already
                 continue
             rows += out[:4].tolist() + (rng.choice(out[4:], min(6, len(out) - 4), replace=False).tolist() if len(out) > 4 else [])
             more = more[~np.isin(more, rows)]
         if not self.exact:
-            least = self.least(points)
-            return np.asarray(rows), [], full and have > least - 1e-4, \
-                f"2^{have:.1f} on the rung's places, at least 2^{least:.1f} needed (a count, not a proof)"
+            fine, text = self.covers(np.asarray(rows), points)
+            return np.asarray(rows), [], full and fine, f"2^{have:.1f} on the rung's places; {text}"
         if not full:
             return np.asarray(rows), [], False, f"2^{have:.2f} of 2^{want:.2f} on the rung's places"
         have_classes = Lattice(need.width, need.hidden + [list(cls(r)) for r in rows])
@@ -403,18 +449,21 @@ class _Designer:
         while done < len(pool):                                  # a batch refers to rows before it only
             a, b, op = pool.a[done:], pool.b[done:], pool.op[done:]
             second = np.where(op == Pool.REPEAT, -1, b)
-            late = np.flatnonzero((a >= done) | (second >= done))
+            late = np.flatnonzero((op != Pool.GIVEN) & ((a >= done) | (second >= done)))
             end = done + (int(late[0]) if len(late) else len(a))
             r = slice(done, end)
             a, b, op = pool.a[r], pool.b[r], pool.op[r][:, None]
-            va, vb = out[a], out[np.where(pool.op[r] == Pool.REPEAT, 0, b)]
+            given = pool.op[r] == Pool.GIVEN
+            va, vb = out[np.where(given, 0, a)], out[np.where(given | (pool.op[r] == Pool.REPEAT), 0, b)]
             out[r] = np.select([op == Pool.DIVIDE, op == Pool.COMMUTE, op == Pool.CONJUGATE, op == Pool.REPEAT, op == Pool.FOLLOW],
                                [va - vb, 0 * va, va, va * b[:, None], va + vb]) % 5040
+            for i in np.flatnonzero(given):
+                out[done + i] = gens[list(pool.given[int(pool.a[done + i])])].sum(axis=0) % 5040
             done = end
         self._vectors = out
         return out
 
-    def bridge(self, need: "Need", have: Lattice, tries: int = 10) -> int | None:
+    def bridge(self, need: "Need", have: Lattice, tries: int = 40, seconds: float = 40.0) -> int | None:
         """An element of a class outside ``have`` that keeps the earlier rungs: an element of such a class, and then the earlier pieces
         put back as the ladder would. It exists whenever the class is one the earlier rungs leave."""
         pool = self.pool
@@ -434,14 +483,30 @@ class _Designer:
                         [[0] * quiet.width + r for r in have.rows.values()])
         calm = np.asarray([v.tolist() in still for v in names])[which.ravel()]     # what does not change the class back
         rows = rows[np.argsort(pool.cost[rows] + self.repair(rows), kind="stable")]
-        found = None
+        found, start = None, time.time()
         for r in rows[:tries]:
+            if time.time() - start > seconds:
+                break
             fixed = self.put_back(int(r), calm)
             if fixed is None or not len(self.keeping(np.array([fixed]))) or list(self.class_of(fixed, need.rung)) in have:
                 continue
             if found is None or pool.cost[fixed] < pool.cost[found]:
                 found = fixed
         return found
+
+    def made(self) -> np.ndarray:
+        """Elements that keep the earlier rungs, by Schreier's lemma. Unlike commutators they do everything the earlier rungs leave
+        free, also on kinds of three or four pieces and on kinds that nearly every word moves in step with others."""
+        pool = self.pool
+        found = self.keeping(stabiliser_words(pool, self.points(self.done), self.points(self.open), self.first_moves()))
+        if not len(found):
+            return found
+        best = found[np.argsort(pool.cost[found], kind="stable")][:60]
+        a, b = np.repeat(best, len(best)), np.tile(best, len(best))         # their commutators move fewer places
+        t = [pool.tables[x].astype(np.int64) for x in (a, b)]
+        t = np.take_along_axis(np.take_along_axis(np.take_along_axis(t[0], t[1], 1), inverse_rows(t[0]), 1), inverse_rows(t[1]), 1)
+        more = self.keeping(pool.add(Pool.COMMUTE, a, b, 2 * (pool.cost[a] + pool.cost[b]), t.astype(np.int16)))
+        return np.r_[found, more, self.keeping(pool.conjugate(best[:20], np.arange(1, min(200, len(pool.ball)))))]
 
     def repair(self, rows: np.ndarray, kinds: Sequence[int] | None = None) -> np.ndarray:
         """About how many moves it takes to put the finished pieces back that each element disturbs."""
@@ -453,7 +518,7 @@ class _Designer:
                 out[c:c + 50_000] += self.price[k] * (self.look[t] != self.look[p]).any(axis=2).sum(axis=1)
         return out
 
-    def put_back(self, row: int, calm: np.ndarray, beam: int = 24, most: int = 4000) -> int | None:
+    def put_back(self, row: int, calm: np.ndarray, beam: int = 24, most: int = 3000) -> int | None:
         """The element followed by macros that bring the pieces done so far back, kind by kind in the ladder's order: a macro may
         disturb the kinds that are put back after its own. ``calm``: which elements may be used."""
         pool, order = self.pool, list(self.done)
@@ -469,8 +534,14 @@ class _Designer:
             price = pool.cost[macros] + self.repair(macros, order[i + 1:])
             best = np.argsort(price, kind="stable")
             _, first = np.unique(pool.places[macros[best], k], return_index=True)     # the cheapest of those that do the same to it
-            best = best[np.sort(first)][:most]
+            best = best[np.sort(first)]
+            light = best[np.argsort(price[best] + self.price[k] * self.places_moved(macros[best], k), kind="stable")][:most]
+            best = np.union1d(best[:most], light)                # the cheapest, and the cheapest of those that move few places
             macros, price = macros[best], price[best]
+            own = self.own.get(k, np.empty(0, dtype=np.int64))   # and the rung's own, which are known to be enough
+            own = own[(own < len(calm))]
+            own = np.setdiff1d(own[calm[own]], macros)
+            macros, price = np.r_[macros, own], np.r_[price, pool.cost[own] + self.repair(own, order[i + 1:])]
             points = self.kinds[k].points
             at = np.full(self.model.n, -1)
             at[points] = np.arange(len(points))
@@ -478,11 +549,16 @@ class _Designer:
             tables = at[pool.tables[macros][:, points]]
             worth = max(1.5 * float(np.median(price)), self.price[k])
             states, answer = [(0.0, at[pool.tables[row][points]], ())], None
+            fewest, idle = len(p) + 1, 0
             for _ in range(2 * len(p) + 2):
                 ready = [s for s in states if (look[s[1]][q] == look[q]).all()]
                 if ready:
                     answer = min(ready, key=lambda s: s[0])
                     break
+                now = min(int((look[t][q] != look[q]).any(axis=1).sum()) for _, t, _ in states)
+                fewest, idle = (now, 0) if now < fewest else (fewest, idle + 1)
+                if idle > 6:
+                    return None
                 options = []
                 for j, (c, t, _) in enumerate(states):
                     after = look[t[tables[:, q.ravel()]]].reshape(len(tables), *q.shape)
