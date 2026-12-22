@@ -57,7 +57,7 @@ Rules for the rungs:
   about 2^39 and 2^40 on every puzzle. This costs about 6 to 8% in moves and one rung per set of wings;
 - neighbouring rungs that fit one exact table (2^23.6) together are one rung. Nothing is trained for it, so nothing is lost that
   puzzles could share, and the ladder is shorter;
-- a ladder of more than 600 moves may put its corners or its centres first, if that saves a quarter of the moves.
+- a ladder of more than 300 moves may put its corners or its centres first, if that saves a quarter of the moves.
 
 ## 3. Macros
 

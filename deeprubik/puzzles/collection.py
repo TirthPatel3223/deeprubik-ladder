@@ -254,7 +254,7 @@ def sources() -> dict[str, tuple[str, object]]:
     out: dict[str, tuple[str, object]] = {name: ("model", name) for name in MODELS if name in PUZZLES}
     curvy = DATA / "partial" / "curvy_copter"
     if curvy.exists():
-        out["curvy_copter"] = ("shape model", "curvy_copter")
+        out["curvy_copter_home"] = ("shape model", "curvy_copter")      # the name alone is the puzzle that changes shape
     for header in sorted(exports_folder().glob("*/header.json")):
         out[header.parent.name] = ("export", header.parent)
     for path in sorted((CORPUS / "pg").glob("pg_*.json")):
@@ -273,10 +273,11 @@ def _collect(name: str, budget: int, log: Callable[[str], None] | None) -> Solve
     if route == "export":
         return _from_export(Path(str(where)), budget, log)
     if route == "shape model":
-        partial = open_puzzle(name).build()
+        entry = open_puzzle(str(where))
+        partial = entry.build()
         group = ball_group(partial, log=log)
         home, words, _ = build_home_puzzle(partial, partial.rule, group, budget=budget)
-        return SolvedShape(name, PUZZLES[name].title, "curvy", "graph", home, None,
+        return SolvedShape(name, f"{entry.title}, cube-shape states", "curvy", "graph", home, None,
                            [tuple(partial.move_names[x] for x in w) for w in words],
                            {"order_log10": round(math.log10(group["order"]), 3), "stickers": home.dim, "complete": True})
     return _from_entry(name, route)

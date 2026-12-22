@@ -43,7 +43,7 @@ class SharedConfig:
     ball: int = 100_000               # words in the ball
     ball_bytes: float = 2e8           # and its size at most
     pool_bytes: float = 8e8           # macros that no rung may need any more are forgotten beyond this
-    long: float = 600.0               # beyond this many moves, a ladder may take its families in another order
+    long: float = 300.0               # beyond this many moves, a ladder may take its families in another order
     exception: float = 0.75           # if that makes its solutions this many times as long, or shorter
     rare: float = 0.1                 # a class that fewer of a learned rung's macros change than this is left to bridge words
     tied_bits: float = 4.0
