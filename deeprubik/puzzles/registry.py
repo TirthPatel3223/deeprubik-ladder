@@ -19,7 +19,7 @@ import json
 import os
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from deeprubik.algebra.notation import Notation, PartialNotation, PlainNotation, face_turns, steps, turns
@@ -29,6 +29,8 @@ from deeprubik.io.geometry import Placement, compile_geometry, load_geometry
 from deeprubik.io.tables import load_geometry_puzzle, load_tables
 from deeprubik.ladder.ladder import Ladder
 from deeprubik.ladder.saved import DESIGN_FILE, LadderDesign, make_ladder
+from deeprubik.puzzles.solved_shape import FOLDER as COLLECTION
+from deeprubik.puzzles.solved_shape import SolvedShape, is_solved_shape
 from deeprubik.sim.gather import GatherPuzzle
 from deeprubik.sim.partial import PartialPuzzle
 from deeprubik.utils.paths import CORPUS, DATA, ROOT
@@ -37,7 +39,8 @@ LADDER_ROOT = DATA / "ladders"
 SOURCE_FILE = "source.json"
 SOURCES = {"puzzle": "a registered puzzle", "tables": "gather tables, .npz or .json (deeprubik/io/tables.py)",
            "geometry": "a 3D model, puzzle-geometry/1 JSON (deeprubik/io/geometry.py)",
-           "engine": "an export of its app's engine, puzzle-engine/1 folder (deeprubik/io/engine.py)"}
+           "engine": "an export of its app's engine, puzzle-engine/1 folder (deeprubik/io/engine.py)",
+           "solved": "the solved shape of a puzzle of the collection, .npz (deeprubik/puzzles/solved_shape.py)"}
 
 
 @dataclass(frozen=True)
@@ -248,20 +251,21 @@ def source_kind(path: Path) -> str:
             return "engine"
         raise ValueError(f"{path} is no puzzle: an engine export has a header.json")
     if path.suffix != ".json":
-        return "tables"
+        return "solved" if is_solved_shape(path) else "tables"
     return "geometry" if '"puzzle-geometry/' in path.read_text(encoding="utf-8") else "tables"
 
 
 def open_puzzle(text: str, kind: str | None = None, log: Callable[[str], None] | None = None) -> PuzzleEntry:
-    """A puzzle by its registered name, by its name in the corpus (``pg_3x3x3``), or from a file or folder of one of the kinds in
-    ``SOURCES``, which is looked for in the current folder and then in the project's."""
+    """A puzzle by its registered name, by its name in the corpus (``pg_3x3x3``) or in the collection (``4x4-mixup``: the states of
+    its solved shape), or from a file or folder of one of the kinds in ``SOURCES``, which is looked for in the current folder and
+    then in the project's."""
     log = log or (lambda _m: None)
     if text in PUZZLES and kind in (None, "puzzle"):
         return PUZZLES[text]
-    path = next((p for p in (Path(text), ROOT / text, CORPUS / "pg" / f"{text}.json") if p.exists()), None)
+    path = next((p for p in (Path(text), ROOT / text, CORPUS / "pg" / f"{text}.json", COLLECTION / f"{text}.npz") if p.exists()), None)
     if path is None:
-        raise KeyError(f"no puzzle {text!r}: it is neither a registered one ({', '.join(PUZZLES)}), nor one of the corpus, nor a "
-                       "file")
+        raise KeyError(f"no puzzle {text!r}: it is neither a registered one ({', '.join(PUZZLES)}), nor one of the corpus or the "
+                       "collection, nor a file")
     kind = kind or source_kind(path)
     source = {kind: _portable(path)}
     if kind == "tables":
@@ -269,6 +273,10 @@ def open_puzzle(text: str, kind: str | None = None, log: Callable[[str], None] |
         if added:
             log(f"{path}: appended the inverse moves {', '.join(added)} (the move set must contain every inverse)")
         return file_entry(puzzle, source=source)
+    if kind == "solved":
+        shape = SolvedShape.load(path)
+        entry = file_entry(shape.puzzle, title=shape.title, source=source, placement=lambda: Placement(frames=shape.frames))
+        return replace(entry, name=shape.id)
     if kind == "geometry":
         return file_entry(load_geometry_puzzle(path), source=source,
                           placement=lambda: compile_geometry(load_geometry(path)).placement())

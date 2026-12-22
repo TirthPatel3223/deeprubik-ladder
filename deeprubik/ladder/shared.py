@@ -78,6 +78,14 @@ class SharedLadder:
     def moves(self) -> float:
         return sum(r.moves for r in self.rungs)
 
+    def report(self) -> dict:
+        """What was designed and how sure it is, as JSON-ready data (the rungs themselves are ``specs``)."""
+        return {"complete": self.complete, "group_is_known": self.exact, "order": self.order, "moves": round(self.moves, 1),
+                "kinds": [k.describe() for k in self.kinds], "families": list(self.names),
+                "rungs": [{"family": r.plan.family, "kinds": sorted({p.kind for p in r.plan.parts}), "bits": round(r.plan.bits, 2),
+                           "mode": r.mode, "actions": r.macros, "mean_cost": round(r.mean_cost, 2), "support": round(r.support, 2),
+                           "moves": round(r.moves, 1), "complete": r.complete, "proof": r.proof} for r in self.rungs]}
+
 
 class _Designer:
     def __init__(self, model: PointModel, structure: Structure, normals: np.ndarray | None, cfg: SharedConfig, log) -> None:
@@ -686,11 +694,12 @@ def best_shared(model: PointModel, structure: Structure, normals: np.ndarray | N
     log, best, seen = log or (lambda text: None), None, set()
     for order in orders:
         try:
-            new = design_shared(model, structure, normals, cfg, log, order, seen=seen)
+            new = design_shared(model, structure, normals, cfg, log, order, seen=seen,
+                                longest=math.inf if best is None or not best.complete else gain * best.moves)
         except RuntimeError as err:
             log(f"order {order}: {err}")
             continue
-        if new is None:                                          # the same rungs as an order before
+        if new is None:                                          # the same rungs as an order before, or longer
             continue
         if best is None or (new.complete, -new.moves) > (best.complete, -best.moves * (gain if new.complete == best.complete else 1)):
             best = new
@@ -701,9 +710,9 @@ def best_shared(model: PointModel, structure: Structure, normals: np.ndarray | N
 
 def design_shared(model: PointModel, structure: Structure, normals: np.ndarray | None = None, cfg: SharedConfig | None = None,
                   log: Callable[[str], None] | None = None, order: str = "dear",
-                  template: Sequence[str] = TEMPLATE, seen: set | None = None) -> SharedLadder | None:
+                  template: Sequence[str] = TEMPLATE, seen: set | None = None, longest: float = math.inf) -> SharedLadder | None:
     """The template's ladder for one puzzle. ``normals`` say which way every sticker's place faces (None: colours stand in).
-    ``order`` of the kinds within a family: those that are dear to move alone first ("dear"), last ("cheap"), or as found."""
+    ``order`` of the kinds within a family: those that are dear to move alone first ("dear"), last ("cheap"), or as found. None: ``seen`` already has these rungs, or their solutions are longer than ``longest``."""
     cfg, log = cfg or SharedConfig(), log or (lambda text: None)
     d = _Designer(model, structure, normals, cfg, log)
     alone = [float(d.pool.cost[d.pure[k.index][0]]) if len(d.pure.get(k.index, [])) else 1e6 for k in d.kinds]
@@ -722,4 +731,7 @@ def design_shared(model: PointModel, structure: Structure, normals: np.ndarray |
         log(f"rung {i} {plan.family:8s} {'+'.join(map(str, sorted({p.kind for p in plan.parts})))[:12]:5s} {plan.bits:6.1f} bits {r.mode:7s} {r.macros:3d} actions of {r.mean_cost:5.1f} moves, "
             f"{r.support:4.1f} places, about {r.moves:4.0f} moves, {len(r.spec.bridge_words or [])} bridges; "
             f"{'complete' if r.complete else 'GAP'}: {r.proof}")
+        if out.moves > longest:
+            log(f"order {order}: longer than the best already")
+            return None
     return out

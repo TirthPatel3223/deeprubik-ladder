@@ -44,6 +44,7 @@ from deeprubik.ladder.autotrain import AutoTrainConfig, autotrain_rung
 from deeprubik.ladder.design import propose_ladder
 from deeprubik.ladder.ladder import Ladder
 from deeprubik.ladder.saved import DESIGN_FILE, RUNGS_FOLDER, LadderDesign
+from deeprubik.ladder.shared import SharedConfig, best_shared
 from deeprubik.ladder.specs import RungSpec
 from deeprubik.ladder.subgroup_chain import design_exact_chain
 from deeprubik.utils.fingerprint import puzzle_fingerprint
@@ -54,7 +55,8 @@ from deeprubik.utils.paths import DATA
 @dataclass
 class AutoConfig:
     """The whole run: which ladder is designed, by which rules (``deeprubik.ladder.design``), and what happens when it fails."""
-    ladder: str = "auto"                  # "auto" (designed here), "subgroup" (rule 6) or a registered ladder's name
+    ladder: str = "auto"                  # "auto" (designed here), "subgroup" (rule 6), "shared" (like every other
+                                          # puzzle's, deeprubik/ladder/shared.py) or a registered ladder's name
     radius: int = lever(7, "r", "radius of the ball of short words the build makes the rungs' macros from; larger finds cheaper "
                                 "macros and takes far longer")
     propose_radius: int = lever(6, "pr", "the same for the ladder's design")
@@ -97,7 +99,20 @@ def _locality(specs: list[RungSpec], cfg: AutoConfig, log) -> list[RungSpec]:
 
 def _source(cfg: AutoConfig) -> str:
     """Who designs the ladder, as ``ladder.json`` records it."""
-    return cfg.ladder if cfg.ladder in ("auto", "subgroup") else f"registered:{cfg.ladder}"
+    return cfg.ladder if cfg.ladder in ("auto", "subgroup", "shared") else f"registered:{cfg.ladder}"
+
+
+def sticker_normals(entry, model) -> np.ndarray | None:
+    """Which way every point's place faces, if the puzzle has a model in space."""
+    frames = entry.placement().frames
+    return None if frames is None or len(frames) != model.puzzle.dim else np.asarray(frames)[model.coord][:, 3:]
+
+
+def shared_config(cfg: AutoConfig) -> SharedConfig:
+    """Rule 5's caps for a shared ladder: its own unless they are given."""
+    own = SharedConfig()
+    return replace(own, first_bits=own.first_bits if cfg.max_single_move_bits is None else float(cfg.max_single_move_bits),
+                   macro_bits=own.macro_bits if cfg.max_macro_rung_bits is None else float(cfg.max_macro_rung_bits))
 
 
 def design_ladder(entry, model, structure, out: Path, cfg: AutoConfig, log) -> list[RungSpec]:
@@ -129,6 +144,9 @@ def design_ladder(entry, model, structure, out: Path, cfg: AutoConfig, log) -> l
         specs, _, _ = design_exact_chain(model, structure, out, basis=cfg.subgroup_basis,
                                          objective=cfg.subgroup_objective, max_learned_bits=cap,
                                          table_budget=cfg.table_budget, log=log, known_steps_only=cfg.subgroup_known)
+    elif cfg.ladder == "shared":
+        log("ladder: the rungs every puzzle shares, by families of pieces (deeprubik/ladder/shared.py)")
+        specs = best_shared(model, structure, sticker_normals(entry, model), shared_config(cfg), log).specs
     else:
         ladders = entry.ladders()
         if cfg.ladder not in ladders:

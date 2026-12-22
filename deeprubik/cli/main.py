@@ -45,6 +45,8 @@ COMMANDS: dict[str, tuple[str, str]] = {
     "check values": ("check:CheckValues", "whether a ladder's networks are fit to teach a student"),
     "check teachers": ("check:CheckTeachers", "whether the teachers of a distillation have passed their tests"),
     # many puzzles, and the browser
+    "collect": ("collection:Collect", "bring every puzzle of Cube_Modeling to one form"),
+    "shared": ("collection:Shared", "design the ladders whose rungs all puzzles share, for the collection"),
     "corpus measure": ("corpus:Measure", "compile and check the cubing.js models, and write their manifest"),
     "corpus unlock": ("corpus:Unlock", "free the models whose goal the exporter locked without need"),
     "corpus ladders": ("corpus:Ladders", "design and build ladders for a selection of them"),

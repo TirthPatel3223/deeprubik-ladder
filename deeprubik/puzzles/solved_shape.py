@@ -18,6 +18,12 @@ FOLDER = DATA / "collection"
 VERSION = 1
 
 
+def is_solved_shape(path: str | Path) -> bool:
+    """Is this ``.npz`` one of ours, and not move tables?"""
+    with np.load(path, allow_pickle=False) as z:
+        return {"meta", "frames", "goal"} <= set(z.files)
+
+
 @dataclass
 class SolvedShape:
     id: str

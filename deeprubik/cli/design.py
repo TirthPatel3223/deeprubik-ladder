@@ -33,7 +33,7 @@ from deeprubik.updaters.value import DaviConfig
 from deeprubik.utils.log import tee
 from deeprubik.utils.paths import DATA, ROOT
 
-SOURCE_HELP = ("a registered puzzle, a puzzle of the corpus (pg_3x3x3), move tables (.json or .npz), a cubing.js model, or an "
+SOURCE_HELP = ("a registered puzzle, a puzzle of the corpus (pg_3x3x3), a puzzle of the collection (4x4-mixup), move tables (.json or .npz), a cubing.js model, or an "
                "engine export folder")
 
 
@@ -53,7 +53,7 @@ class Analyse(Command):
 
     def arguments(self, ap: argparse.ArgumentParser) -> None:
         ap.add_argument("source", help=SOURCE_HELP)
-        ap.add_argument("--ladder", choices=("auto", "subgroup", "lazy", "none"), default="auto", help="which design to show")
+        ap.add_argument("--ladder", choices=("auto", "subgroup", "shared", "lazy", "none"), default="auto", help="which design to show")
         ap.add_argument("--no-count", action="store_true", help="do not count the states, which takes minutes on a large puzzle")
         ap.add_argument("--out", default=None, help="folder for the design and what was measured (default data/designs/<puzzle>)")
         lever_option(ap, "--design", "auto", "the designer's rules")
@@ -124,6 +124,7 @@ class Auto(Command):
         python -m deeprubik auto maltese
         python -m deeprubik auto my_puzzle.json --out data/auto/my_puzzle/first
         python -m deeprubik auto ../Cube_Modeling/tools/export/out/engine/megaminx-faces --ladder subgroup --design build
+        python -m deeprubik auto 4x4-mixup --ladder shared --design build
         python -m deeprubik auto tangram_extreme --train 60min_5rm --net 512H_2B --up lhbl --test 50n
 
     Everything is kept in the run folder, and the same command goes on where it was stopped. The verdict is PASS, PASS_SLOW, FAIL,
@@ -133,7 +134,7 @@ class Auto(Command):
     def arguments(self, ap: argparse.ArgumentParser) -> None:
         ap.add_argument("source", help=SOURCE_HELP)
         ap.add_argument("--ladder", default="auto", help="auto: designed by measurement; subgroup: a chain of move-restricted "
-                                                         "subgroups; or the name of a hand-written ladder")
+                                                         "subgroups; shared: rungs like every other puzzle's; or the name of a hand-written ladder")
         ap.add_argument("--out", default=None, help="run folder (default data/auto/<puzzle>/<ladder>_r<radius>)")
         lever_option(ap, "--design", "auto", "the designer's rules, and what happens when the test fails")
         lever_option(ap, "--train", "auto.train", "when a rung's training stops, and how it is repaired")
@@ -149,8 +150,8 @@ class Auto(Command):
         train.tr, cfg.accept = levers(type(train.tr), args.tr, train.tr), levers(AcceptanceConfig, args.test)
         with user_input():
             entry = open_puzzle(args.source, log=print)
-        if args.ladder not in ("auto", "subgroup", *entry.ladders()):
-            raise UsageError(f"{entry.title} has no ladder {args.ladder!r}: give auto, subgroup"
+        if args.ladder not in ("auto", "subgroup", "shared", *entry.ladders()):
+            raise UsageError(f"{entry.title} has no ladder {args.ladder!r}: give auto, subgroup, shared"
                              + "".join(f" or {name}" for name in entry.ladders()))
         summary = run_auto(entry, args.out or default_out_dir(entry, cfg), cfg)
         print(f"verdict: {summary['verdict']}")
