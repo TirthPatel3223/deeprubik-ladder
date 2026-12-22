@@ -29,6 +29,7 @@ from deeprubik.algebra.structure import Structure
 from deeprubik.ladder.families import EXCEPTIONS, TEMPLATE, RungPlan, families, plan_rungs
 from deeprubik.ladder.macros import Pool, WordBall, inverse_rows, pure_macros, stabiliser_words
 from deeprubik.ladder.specs import RungSpec
+from deeprubik.updaters.walks import mixing_length
 
 
 @dataclass
@@ -44,6 +45,8 @@ class SharedConfig:
     exception: float = 0.75           # if that makes its solutions this many times as long, or shorter
     rare: float = 0.1                 # a class that fewer of a learned rung's macros change than this is left to bridge words
     tied_bits: float = 4.0
+    mixing: int = 40                  # random macros after which a learned rung should be mixed: rungs that trained took 7 to 24,
+    least_mixing: int = 7             # one that never did 151, and rungs that mix in 2 got lost
 
 
 @dataclass
@@ -57,6 +60,7 @@ class SharedRung:
     moves: float                      # estimated length of its solution
     complete: bool                    # proven: actions and bridges reach every state the earlier rungs leave
     proof: str = ""
+    mixing: int | None = None         # random actions after which walks from the goal are mixed (learned rungs)
 
 
 @dataclass
@@ -86,7 +90,8 @@ class SharedLadder:
                 "kinds": [k.describe() for k in self.kinds], "families": list(self.names),
                 "rungs": [{"family": r.plan.family, "kinds": sorted({p.kind for p in r.plan.parts}), "bits": round(r.plan.bits, 2),
                            "mode": r.mode, "actions": r.macros, "mean_cost": round(r.mean_cost, 2), "support": round(r.support, 2),
-                           "moves": round(r.moves, 1), "complete": r.complete, "proof": r.proof} for r in self.rungs]}
+                           "moves": round(r.moves, 1), "mixing": r.mixing, "complete": r.complete,
+                           "proof": r.proof} for r in self.rungs]}
 
 
 class _Designer:
@@ -149,6 +154,7 @@ class _Designer:
         open_ = {k: [s for s in range(self.kinds[k].n) if s not in set(self.done.get(k, []))] for k in target}
         self.target, self.open = target, open_
         seen = self.seen({k: target[k] + self.done.get(k, []) for k in target})
+        self.goal = seen
         ends = {k: sorted(target[k] + self.done.get(k, [])) for k in target}
         reps = np.concatenate([self.kinds[k].slots[open_[k]].ravel() for k in target])
         owner = np.concatenate([np.repeat(np.arange(len(open_[k])) + 1000 * j, self.kinds[k].s) for j, k in enumerate(target)])
@@ -159,7 +165,14 @@ class _Designer:
         if not self.done:
             rows = self.first_moves()
             got = self.check(rows, need, table)
-            wrong = self.wrong(rows, reps, starts, seen)
+            if got[2] and not table and self.mixing(got[0]) > cfg.mixing:      # loops of a puzzle that changes shape can be lopsided
+                rows = np.union1d(rows, self.candidates(0, need))
+                wrong = self.wrong(rows, reps, starts, seen)
+                use = wrong.any(axis=1)
+                trial = self.choose(rows[use], wrong[use], plan, need, table)
+                got = self.stir(got, rows[use], need)
+                if trial is not None and trial[2] and self.score(plan, trial, reps, starts, seen) < self.score(plan, got, reps, starts, seen):
+                    got = trial
         for effort in range(6):
             if got is not None:
                 break
@@ -186,12 +199,14 @@ class _Designer:
         if partial:
             spec.classes = [int(x) for x in np.where(seen >= 0, seen, -1)]
             spec.features = [(o, "coset") for o, *_ in spec.features]
+        mix = None if table else self.mixing(chosen)
         for k in target:
             self.done[k] = ends[k]
             self.own[k] = np.r_[self.own.get(k, np.empty(0, dtype=np.int64)), chosen]
             self.price[k] = float(costs.mean()) / max(1.0, min(support, 3.0) - 1)
         self.advance(reps, seen)
-        return SharedRung(plan, spec, spec.mode, len(spec.action_words), float(costs.mean()), support, float(moves), complete, proof)
+        return SharedRung(plan, spec, spec.mode, len(spec.action_words), float(costs.mean()), support, float(moves), complete, proof,
+                          mix)
 
     def moves(self, plan: RungPlan, got: tuple, reps: np.ndarray, starts: np.ndarray, seen: np.ndarray) -> float:
         """Estimated length of the rung's solution with the actions and bridge words of ``check``'s answer; half the time a bridge
@@ -645,7 +660,8 @@ class _Designer:
         return row
 
     def choose(self, rows: np.ndarray, wrong: np.ndarray, plan: RungPlan, need: "Need", table: bool):
-        """The cheapest macros under the cap on disturbed places that promises the shortest solutions."""
+        """Macros under a cap on the places they disturb, some of them the cheapest and the others spread over all places: what
+        promises the shortest solutions, and random walks that mix neither too slowly nor at once."""
         cost, d = self.pool.cost[rows], wrong.sum(axis=1)
         n, best = wrong.shape[1], None
         reach = wrong.any(axis=0)
@@ -654,19 +670,100 @@ class _Designer:
             if not len(q):
                 continue
             q = q[np.lexsort((d[q], cost[q]))]
-            pick = q[:self.cfg.actions]
-            lack = np.flatnonzero(reach & ~wrong[pick].any(axis=0))
-            extra = [q[np.argmax(wrong[q, p])] for p in lack if wrong[q, p].any()]
-            if len(extra) < len(lack):
+            if (reach & ~wrong[q].any(axis=0)).any():
                 continue
-            pick = np.unique(np.r_[pick, extra]).astype(int)
-            est = self.length(plan, self.target, cost[pick], float(d[pick].mean()), len(pick))
-            if best is None or est < best[0]:
-                best = (est, pick, q)
+            for share in (0.0, 0.5, 0.85) if not table else (0.0,):
+                pick = self.spread_evenly(q, wrong, cost, share)
+                lack = np.flatnonzero(reach & ~wrong[pick].any(axis=0))
+                pick = np.unique(np.r_[pick, [q[np.argmax(wrong[q, p])] for p in lack]]).astype(int)
+                est = self.length(plan, self.target, cost[pick], float(d[pick].mean()), len(pick))
+                if not table:
+                    mix = self.mixing(rows[pick])
+                    est *= max(1.0, mix / self.cfg.mixing) * (3.0 if mix < self.cfg.least_mixing else 1.0)
+                if best is None or est < best[0]:
+                    best = (est, pick, q)
+                if len(q) <= self.cfg.actions:
+                    break
         if best is None:
             return None
         order = np.r_[best[2], np.setdiff1d(np.arange(len(rows)), best[2])]
-        return self.check(rows[best[1]], need, table, rows[order])
+        got = self.check(rows[best[1]], need, table, rows[order])
+        return got if table or not got[2] else self.stir(got, rows, need)
+
+    def stir(self, got: tuple, rows: np.ndarray, need: "Need", rounds: int = 12, each: int = 12) -> tuple:
+        """More macros for a rung whose walks mix too slowly: those that do most, per move, to what mixes slowest. That is an
+        eigenvector of the walk of one sticker over the places, large on one part of them and small on another."""
+        mix = self.mixing(got[0])
+        if mix <= self.cfg.mixing:
+            return got
+        rows = rows[np.argsort(self.pool.cost[rows], kind="stable")][:60_000]
+        points = np.sort(np.concatenate([self.kinds[k].points for k in self.target]))
+        n, at = len(points), np.full(self.model.n, -1, dtype=np.int64)
+        at[points] = np.arange(n)
+        go, price = at[self.pool.tables[rows][:, points]], self.pool.cost[rows]
+        mine, best = got[0], (mix, got)
+        for _ in range(rounds):
+            step = np.zeros((n, n))
+            for t in at[self.pool.tables[mine][:, points]]:
+                step[np.arange(n), t] += 0.5 / len(mine)
+                step[t, np.arange(n)] += 0.5 / len(mine)
+            value, vector = np.linalg.eigh(step)
+            slow = vector[:, value > 1 - 1e-9]                   # constant on every orbit: not modes of the walk
+            v = vector[:, np.flatnonzero(value <= 1 - 1e-9)[-3:]]
+            assert slow.shape[1] + v.shape[1] <= n
+            gain = np.zeros(len(rows))
+            for j in range(v.shape[1]):
+                gain += ((v[go, j] - v[:, j]) ** 2).sum(axis=1)
+            gain = np.where(np.isin(rows, mine), 0.0, gain / price)
+            mine = np.union1d(mine, rows[np.argsort(-gain, kind="stable")[:each]])
+            mix = self.mixing(mine)
+            if mix < 0.9 * best[0]:
+                new = self.check(mine, need, False, rows)
+                if new[2]:
+                    best = self.mixing(new[0]), new
+            if best[0] <= self.cfg.mixing:
+                break
+        return best[1]
+
+    def score(self, plan: RungPlan, got: tuple, reps: np.ndarray, starts: np.ndarray, seen: np.ndarray) -> float:
+        """Estimated length, longer for walks that mix too slowly or at once: what a rung's macros are compared by."""
+        mix = self.mixing(got[0])
+        return self.moves(plan, got, reps, starts, seen) * max(1.0, mix / self.cfg.mixing) * (3.0 if mix < self.cfg.least_mixing else 1.0)
+
+    def spread_evenly(self, q: np.ndarray, wrong: np.ndarray, cost: np.ndarray, share: float) -> np.ndarray:
+        """``cfg.actions`` of the elements ``q``, cheapest first: that ``share`` of them is chosen for the places that the others
+        disturb least. The cheapest alone are often all close to each other, and walks then take very long to mix the rest."""
+        most = self.cfg.actions
+        if len(q) <= most or not share:
+            return q[:most]
+        few = np.unique(np.r_[np.arange(min(len(q), 6000)), *(np.flatnonzero(wrong[q, p])[:100] for p in range(wrong.shape[1]))])
+        q = q[few.astype(int)]
+        w, price = wrong[q].astype(np.float32), cost[q].astype(np.float32)
+        free = np.ones(len(q), dtype=bool)
+        free[:int(most * (1 - share))] = False
+        count = w[~free].sum(axis=0)
+        quota = most * float(w[:most].sum(axis=1).mean()) / w.shape[1]
+        for _ in range(most - int((~free).sum())):
+            value = np.where(free, w @ np.maximum(quota - count, 0.02 * quota), -1.0) / price
+            i = int(np.argmax(value))
+            free[i] = False
+            count += w[i]
+        return q[~free]
+
+    def mixing(self, rows: np.ndarray, walks: int = 512, longest: int = 300) -> int:
+        """Random macros after which walks from the goal are mixed, as the trainer measures it (``deeprubik.updaters.walks``)."""
+        points = np.sort(np.concatenate([self.kinds[k].points for k in self.target]))
+        at = np.full(self.model.n, -1, dtype=np.int64)
+        at[points] = np.arange(len(points))
+        moves = at[self.pool.tables[rows][:, points]]
+        moves = np.concatenate([moves, inverse_rows(moves)]).astype(np.int64)
+        goal = self.goal[points]
+        state, rng = np.tile(goal, (walks, 1)), np.random.default_rng(0)
+        curve = np.empty(longest)
+        for i in range(longest):
+            state = np.take_along_axis(state, moves[rng.integers(len(moves), size=walks)], axis=1)
+            curve[i] = (state == goal).mean()
+        return mixing_length(curve)
 
     def length(self, plan: RungPlan, target: dict[int, list[int]], costs: np.ndarray, support: float, actions: int) -> float:
         """Estimated moves of the rung's solution: enough macros to tell the states apart, and to put the wrong pieces right."""
@@ -773,7 +870,7 @@ def design_shared(model: PointModel, structure: Structure, normals: np.ndarray |
         r = d.rung(i, plan)
         out.rungs.append(r)
         log(f"rung {i} {plan.family:8s} {'+'.join(map(str, sorted({p.kind for p in plan.parts})))[:12]:5s} {plan.bits:6.1f} bits {r.mode:7s} {r.macros:3d} actions of {r.mean_cost:5.1f} moves, "
-            f"{r.support:4.1f} places, about {r.moves:4.0f} moves, {len(r.spec.bridge_words or [])} bridges; "
+            f"{r.support:4.1f} places, about {r.moves:4.0f} moves, mixed in {r.mixing}, {len(r.spec.bridge_words or [])} bridges; "
             f"{'complete' if r.complete else 'GAP'}: {r.proof}")
         if out.moves > longest:
             log(f"order {order}: longer than the best already")

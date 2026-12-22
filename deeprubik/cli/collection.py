@@ -98,6 +98,7 @@ class Shared(Command):
         began = time.time()
         entry = open_puzzle(name)
         model = build_point_model(entry.build())
+        (folder / "design.log").unlink(missing_ok=True)                # the log of an earlier design would only mislead
         ladder = best_shared(model, analyse(model), sticker_normals(entry, model), log=tee(folder / "design.log", lambda _m: None),
                              orders=orders)
         LadderDesign(ladder.specs, 7, "shared", entry.name, puzzle_fingerprint(model.puzzle)).write(folder / DESIGN_FILE)
