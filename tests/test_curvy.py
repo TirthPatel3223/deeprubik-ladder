@@ -1,4 +1,4 @@
-"""The Curvy Copter and Curvy Copter Plus, compiled from their 3D model (puzzles/curvy, core/partial_io.py).
+"""The Curvy Copter and Curvy Copter Plus, compiled from their 3D model (puzzles/curvy, deeprubik/io/partial.py).
 
 Every test needs the shape-graph export (or its verified cache, data/partial/<name>/verified.npz) and is
 skipped without it; the skip message names the exporter command.
@@ -6,7 +6,7 @@ skipped without it; the skip message names the exporter command.
 Published counts are only test assertions, and a difference is a finding, not a test to loosen: such a
 test asserts the published value exactly and is marked ``xfail(strict=True)`` with the measured value and
 its explanation in the reason, so it fails loudly if the two ever agree. The measured counts themselves are
-pinned by the versioned ``puzzles/curvy/<variant>.summary.json``.
+pinned by the versioned ``deeprubik/puzzles/curvy/<variant>.summary.json``.
 """
 from __future__ import annotations
 
@@ -19,9 +19,9 @@ from math import factorial
 import numpy as np
 import pytest
 
-from core.partial_io import ExportMissing, check_walks
-from puzzles.curvy import analysis
-from puzzles.curvy.puzzle import ROOT, VARIANTS, cache_dir, load_curvy, stopped_export, summary, summary_path
+from deeprubik.io.partial import ExportMissing, check_walks
+from deeprubik.puzzles.curvy import analysis
+from deeprubik.puzzles.curvy.puzzle import ROOT, VARIANTS, cache_dir, load_curvy, stopped_export, summary, summary_path
 
 STICKERS = {"curvy_copter": 72, "curvy_copter_plus": 96}
 PIECES = {"curvy_copter": 44, "curvy_copter_plus": 68}
@@ -80,7 +80,7 @@ def test_positions_pieces_and_goal(curvy) -> None:
     assert h["counts"]["placements_by_kind"]["edge"] % 12 == 0
     # each fixed move is an edge axis and an exact rotation; its inverse is the reverse rotation
     den = h["denominator"]
-    for m, mv in enumerate(h["moves"]):
+    for mv in h["moves"]:
         r = np.asarray(mv["rotation"], dtype=np.int64)
         inv = np.asarray(h["moves"][mv["inverse"]]["rotation"], dtype=np.int64)
         assert np.array_equal(r @ inv, den * den * np.eye(3, dtype=np.int64)), mv["name"]

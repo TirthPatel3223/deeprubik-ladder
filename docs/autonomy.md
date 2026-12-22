@@ -1,12 +1,15 @@
 # The one-command pipeline
 
+> Scripts named here (`scripts/...`) are the ones the measurements were made with. They are in `archive/before_refactor/`;
+> `docs/architecture.md` lists the command that replaces each.
+
 The goal: give the pipeline a puzzle's states and moves, run one command, and get a solver that has been
 designed, built, trained and tested with no person (or LLM) in the loop.
 
 ```bash
-python scripts/auto.py --tables my_puzzle.npz      # the puzzle as gather tables (core/puzzle_io.py)
-python scripts/auto.py --geometry my_puzzle.json   # or as a 3D model (core/geometry.py)
-python scripts/auto.py --puzzle tangram_extreme    # or a registered puzzle
+python -m deeprubik auto my_puzzle.npz      # the puzzle as gather tables (deeprubik/io/tables.py)
+python -m deeprubik auto my_puzzle.json     # or as a 3D model (deeprubik/io/geometry.py)
+python -m deeprubik auto tangram_extreme    # or a registered puzzle
 ```
 
 **Legend.** `[measured]` = computed in this project; the command or test that reproduces it is named.
@@ -17,8 +20,8 @@ python scripts/auto.py --puzzle tangram_extreme    # or a registered puzzle
 
 | Decision | Before | Now |
 |---|---|---|
-| Getting the puzzle in | a Python module, a registry entry and a notation | a file: `--tables` or `--geometry` (`core/puzzle_io.py`); missing inverse moves are added |
-| The ladder (rungs, order, table or network) | `RungSpec` lists written by hand | `core/discover.py`, rules 0 to 4 and an exact completeness check (section 4) |
+| Getting the puzzle in | a Python module, a registry entry and a notation | a file (`deeprubik/io/tables.py`, `deeprubik/io/geometry.py`); missing inverse moves are added |
+| The ladder (rungs, order, table or network) | `RungSpec` lists written by hand | `deeprubik/ladder/design.py`, rules 0 to 4 and an exact completeness check (section 4) |
 | Walk length of each network | `--walk`, chosen per rung | 3.5 times the measured mixing length of the rung's walks (section 3) |
 | How long to train | `--minutes`, chosen per rung | until every test state is solved, then while solutions still get shorter (section 3) |
 | What to do when a network fails | diagnosed by hand (the gear pairs) | the autopilot's repairs: longer walks, more actions, a wider network (section 3) |
@@ -32,13 +35,13 @@ Every stage resumes: the same command continues an interrupted run. Each run wri
 
 ## 2. The acceptance test
 
-`core/acceptance.py`, `scripts/accept.py`. The protocol is the deep-scramble test used to find the Maltese
+`deeprubik/ladder/acceptance.py`, `python -m deeprubik accept`. The protocol is the deep-scramble test used to find the Maltese
 ladder's `gear_col` problem, made into a rule:
 
 1. 100 states, each scrambled with a number of random moves uniform in 2000..5000 (seed 42; the same states
    as `scripts/benchmark_deep_scrambles.py`), after one untimed warm-up solve.
 2. Pass 1: 60 s per state, scaled up for puzzles larger than the Tangram Cube Extreme (its coordinates and
-   the digits of its state count against the Tangram's: `core.acceptance.time_scale`, so the Maltese gets
+   the digits of its state count against the Tangram's: `deeprubik.ladder.acceptance.time_scale`, so the Maltese gets
    176 s). Every solution is replayed on the reference simulator. Once more than 10 states
    have failed the verdict is decided and the test stops.
 3. All 100 solved: **PASS**. At least 90: each unsolved state gets 300 s (scaled the same way) with a stronger
@@ -70,7 +73,7 @@ costs 451 quarter turns against 88 for the repaired network.
 
 ## 3. The training autopilot
 
-`core/autotrain.py`. For each learned rung, in order:
+`deeprubik/ladder/autotrain.py`. For each learned rung, in order:
 
 - **Test states** are drawn as the solver hands them to the rung: deep scrambles of the whole puzzle with
   the earlier rungs solved (`Ladder.sample_rung_states`). 32 are used during training and 64 others for the
@@ -141,7 +144,7 @@ numbers the same run gives with it.
 
 ## 4. Automatic ladder design
 
-`core/discover.py`, `propose_ladder`. The rules of the design note, measured on the move tables, plus one
+`deeprubik/ladder/design.py`, `propose_ladder`. The rules of the design note, measured on the move tables, plus one
 that both hand-made ladders follow:
 
 - **Rule 0, small kinds of piece first, together.** Kinds of piece whose coset space under the primitive
@@ -214,7 +217,7 @@ short another one is stored, so a third of the states reach the rotation table i
   predicted cost is reported but takes no part in the choice.
 
 **From a file.** The original Tangram Cube, given only as an `.npz` of its move tables (written by
-`core/puzzle_io.save_tables`), went from file to verdict in 12 seconds: a first table rung with the
+`deeprubik.io.tables.save_tables`), went from file to verdict in 12 seconds: a first table rung with the
 primitive moves (the `frame` orbits and orbit 4; 311,040 cosets), then the cube corners (360 cosets, 359
 macros), predicted 20 moves. PASS, 19.7 moves per solve (15 to 24); the hand-written two-table ladder
 passes at 18.0 (10 to 23) `[measured: runs/v3_auto_tangram_original_npz.log,
@@ -246,7 +249,7 @@ runs/v3_accept_tangram_original_table.log]`.
     stages above run on that;
   - legality comes from blockers in a tables file, a flat-cut 3D model, or a simulator's exported shape
     graph.
-  From a 3D model, `core/geometry.py` compiles moves that rotate one half-space. Geared moves (several parts
+  From a 3D model, `deeprubik/io/geometry.py` compiles moves that rotate one half-space. Geared moves (several parts
   turning by different angles) and curved cuts need a compiler extension, or the simulator's own export,
   once per kind of mechanism. The solved state must be unique (a fixed frame).
 - **Scale.** Macros come from meet in the middle to radius 7 (at most 2 million elements) and from Schreier

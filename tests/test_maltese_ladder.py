@@ -2,7 +2,7 @@
 
 Each number below was computed from the verified move tables (docs/hierarchical_solver.md).
 The full ladder needs trained networks and minutes of table building, so it is exercised by
-scripts/solve.py rather than here; the toy puzzle covers the machinery end to end.
+the command solve rather than here; the toy puzzle covers the machinery end to end.
 """
 from __future__ import annotations
 
@@ -11,10 +11,10 @@ from collections import Counter
 import numpy as np
 import pytest
 
-from core.coset_table import build_table_auto, table_solve
-from core.discover import generator_periods, linked_orbits
-from core.harvest import ball, collisions
-from core.quotient import ActionSet, Quotient
+from deeprubik.ladder.coset_table import build_table_auto, table_solve
+from deeprubik.ladder.design import generator_periods, linked_orbits
+from deeprubik.ladder.harvest import ball, collisions
+from deeprubik.ladder.quotient import ActionSet, Quotient
 
 # Number of corner positions at each distance, quarter turns of three faces. These are the
 # known figures for the 2x2x2 cube with one corner fixed (3,674,160 positions, diameter 14).

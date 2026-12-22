@@ -1,19 +1,18 @@
 """Puzzles read from files: round trips, computed inverses, and refusal of invalid files."""
 from __future__ import annotations
 
-import argparse
 import json
 
 import numpy as np
 import pytest
 
-from core.fingerprint import puzzle_fingerprint
-from core.harvest import WordAlgebra
-from core.notation import PlainNotation
-from core.perm_model import build_point_model
-from core.puzzle_io import PuzzleFileError, load_geometry_puzzle, load_tables, puzzle_from_arrays, save_tables
-from puzzles.registry import add_puzzle_arguments, entry_from_args, get_puzzle
-from puzzles.tangram.puzzle import geometry_file
+from deeprubik.algebra.notation import PlainNotation
+from deeprubik.algebra.perm_model import build_point_model
+from deeprubik.algebra.words import WordAlgebra
+from deeprubik.io.tables import PuzzleFileError, load_geometry_puzzle, load_tables, puzzle_from_arrays, save_tables
+from deeprubik.puzzles.registry import entry_of_run, find_ladder, get_puzzle, open_puzzle
+from deeprubik.puzzles.tangram.puzzle import geometry_file
+from deeprubik.utils.fingerprint import puzzle_fingerprint
 
 
 def _arrays(puzzle, *moves) -> dict:
@@ -96,16 +95,27 @@ def test_plain_notation_handles_any_move_names(maltese) -> None:
         notation.parse("Down")
 
 
-def test_scripts_accept_a_puzzle_file(maltese, tmp_path) -> None:
+def test_a_puzzle_file_is_opened_and_found_again(maltese, tmp_path) -> None:
     puzzle, _, _ = maltese
     path = tmp_path / "my puzzle.json"
     data = _arrays(puzzle, 0, 2, 4)
     data = {k: (np.asarray(v).tolist() if not isinstance(v, list) else v) for k, v in data.items()}
     path.write_text(json.dumps(data))
-    ap = argparse.ArgumentParser()
-    add_puzzle_arguments(ap)
     messages: list[str] = []
-    entry = entry_from_args(ap.parse_args(["--tables", str(path)]), log=messages.append)
+    entry = open_puzzle(str(path), log=messages.append)
     assert entry.name == "my_puzzle" and entry.build().num_moves == 6 and entry.ladders() == {}
     assert messages and "U'" in messages[0]
-    assert entry_from_args(ap.parse_args([])).name == "maltese"
+    entry.write_source(tmp_path)                                  # a run folder finds its puzzle again
+    assert puzzle_fingerprint(entry_of_run(tmp_path).build()) == puzzle_fingerprint(entry.build())
+
+
+def test_what_a_user_types_names_a_puzzle_and_a_ladder():
+    assert open_puzzle("maltese") is get_puzzle("maltese")
+    choice = find_ladder("maltese:table")
+    assert (choice.entry.name, choice.ladder, choice.run) == ("maltese", "table", None)
+    with pytest.raises(KeyError, match="no puzzle 'malteze'"):
+        open_puzzle("malteze")
+    with pytest.raises(KeyError, match="no ladder 'malteze'"):
+        find_ladder("malteze")
+    with pytest.raises(FileNotFoundError, match="has no ladder.json"):
+        find_ladder("tests")

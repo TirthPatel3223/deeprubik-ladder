@@ -1,7 +1,7 @@
 // Q* beam search for one ladder rung, in plain JavaScript for the browser (and Node, for tests).
 //
-// A port of core/qrung.py `q_beam_search`. It needs:
-//   - the rung's tables, <stem>.rung.json from scripts/export_rung_q.py;
+// A port of deeprubik/heuristics/qv.py `q_beam_search`. It needs:
+//   - the rung's tables, <stem>.rung.json from python -m deeprubik export rung;
 //   - an ONNX Runtime session (onnxruntime-web in a browser, onnxruntime-node in tests) on <stem>.int8.onnx or
 //     <stem>.onnx: input "states" int32 (N, S), output "qv" float32 (N, 1 + A), column 0 = V, column 1 + a = Q(s, a).
 //

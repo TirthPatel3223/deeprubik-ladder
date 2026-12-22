@@ -1,4 +1,4 @@
-"""The batched legality oracle of the Curvy Copter family (puzzles/curvy/oracle.py) against the engine.
+"""The batched legality oracle of the Curvy Copter family (deeprubik/puzzles/curvy/oracle.py) against the engine.
 
 - Plus: the exporter's check set, states (a pose per piece) from deep random walks resolved by the engine's
   memoised resolver (itself checked against the unmodified engine by differential.gen.ts, and by the exporter
@@ -13,8 +13,15 @@ from __future__ import annotations
 import pytest
 import torch
 
-from puzzles.curvy.oracle import (NTOK, CurvyOracle, FactsMissing, check_against_export, check_against_shape_graph,
-                                  load_facts, twist_dependence)
+from deeprubik.puzzles.curvy.oracle import (
+    NTOK,
+    CurvyOracle,
+    FactsMissing,
+    check_against_export,
+    check_against_shape_graph,
+    load_facts,
+    twist_dependence,
+)
 
 
 def _oracle(name: str, device: str | None = None) -> CurvyOracle:
@@ -46,8 +53,8 @@ def test_oracle_equals_the_engine_on_the_check_set(name, request):
 
 
 def test_plain_oracle_equals_the_whole_shape_graph(plain):
-    from core.partial_io import ExportMissing
-    from puzzles.curvy.puzzle import load_curvy
+    from deeprubik.io.partial import ExportMissing
+    from deeprubik.puzzles.curvy.puzzle import load_curvy
     try:
         loaded = load_curvy("curvy_copter")
     except ExportMissing as err:
@@ -99,8 +106,8 @@ def test_home_walks_and_devices(plus):
 
 def test_the_simulators_scrambles_replay_exactly(plus):
     """Every move of the simulator's own scrambles (combos, triangle splits, shape shifts, free jumbling) is what the
-    oracle resolves its token to, and the replay ends on the simulator's final poses (puzzles/curvy/scrambles.py)."""
-    from puzzles.curvy.scrambles import load_scrambles, scrambles_path
+    oracle resolves its token to, and the replay ends on the simulator's final poses (deeprubik/puzzles/curvy/scrambles.py)."""
+    from deeprubik.puzzles.curvy.scrambles import load_scrambles, scrambles_path
 
     if not scrambles_path(plus.name).is_file():
         pytest.skip("no simulator scrambles: run tools/export/partial/scrambles.gen.ts in Cube_Modeling")
@@ -113,7 +120,8 @@ def test_home_puzzle_moves_are_legal_loops_from_cube_shapes(plus):
     """Each home-puzzle move's word is legal from cube-shape states reached by home moves, ends at the cube shape,
     and moves the stickers as its gather table says."""
     import numpy as np
-    from puzzles.curvy.plus_home import OUT, Stickers, load_home_puzzle, replay
+
+    from deeprubik.puzzles.curvy.plus_home import OUT, Stickers, load_home_puzzle, replay
 
     if not (OUT / "home_puzzle.npz").is_file():
         pytest.skip("no home puzzle: python -m puzzles.curvy.plus_home")

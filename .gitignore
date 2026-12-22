@@ -18,6 +18,12 @@ data/partial/
 data/tokens/
 data/universal/
 data/corpus/
+data/rungs/
+data/designs/
+data/qrung/
+data/experiments/
+data/engine_import/
+data/colab/
 data/cache/
 archive/checkpoints/
 archive/data/

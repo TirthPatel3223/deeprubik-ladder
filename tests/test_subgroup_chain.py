@@ -1,4 +1,4 @@
-"""Rule 6 (core/subgroup_chain.py): exact visible sizes and subgroup chains found from the move tables alone."""
+"""Rule 6 (deeprubik/ladder/subgroup_chain.py): exact visible sizes and subgroup chains found from the move tables alone."""
 from __future__ import annotations
 
 import math
@@ -6,11 +6,20 @@ from pathlib import Path
 
 import pytest
 
-from core.perm_model import build_point_model
-from core.puzzle_io import load_geometry_puzzle
-from core.structure import analyse
-from core.subgroup_chain import (SizeCache, StepChecker, VisibleCounter, best_chains, build_lattice, chain_specs,
-                                 exact_chain, lazy_chain, subgroup_sizes)
+from deeprubik.algebra.perm_model import build_point_model
+from deeprubik.algebra.structure import analyse
+from deeprubik.io.tables import load_geometry_puzzle
+from deeprubik.ladder.subgroup_chain import (
+    SizeCache,
+    StepChecker,
+    VisibleCounter,
+    best_chains,
+    build_lattice,
+    chain_specs,
+    exact_chain,
+    lazy_chain,
+    subgroup_sizes,
+)
 
 PG = Path(__file__).resolve().parents[1] / "data" / "corpus" / "pg"
 
@@ -81,7 +90,7 @@ def test_exact_chain_rung_lands_in_the_subgroup(tmp_path):
     import numpy as np
     from sympy.combinatorics import Permutation, PermutationGroup
 
-    from core.ladder import Ladder
+    from deeprubik.ladder.ladder import Ladder
 
     model = _model("pg_3x3x3")
     structure = analyse(model)

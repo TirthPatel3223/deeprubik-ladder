@@ -33,22 +33,22 @@ INK, INK2 = "#191919", "#666666"
 
 # -- extraction (needs torch) ----------------------------------------------------------------------------------------
 
-def groups_of(tp) -> list[tuple[str, int]]:
+def groups_of(env) -> list[tuple[str, int]]:
     """(label, number of tokens) of each block of tokens, in the network's own order: the piece slots of each kind of
     piece ("slots x positions per slot"), then the move generators."""
-    orbit = tp.pieces_spec.orbit
-    kinds = tp.wp.ladder.structure.orbits
+    orbit = env.pieces.spec.orbit
+    kinds = env.wp.ladder.structure.orbits
     out = [(f"{int((orbit == o).sum())}×{kinds[o].k}", int((orbit == o).sum())) for o in range(len(kinds))]
-    return out + [("moves", int(tp.pview.gen.shape[0]))]
+    return out + [("moves", int(env.pieces.gen.shape[0]))]
 
 
 def extract(names: list[str], n_states: int, seed: int) -> None:
-    sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
+    sys.path.insert(0, str(ROOT))
     os.chdir(ROOT)                                  # the task loaders use paths relative to the repository
     # first import: it hides the GPU, so a running training job is not touched
     from visualization.extract import configure_cpu_threads, load_token_net_cpu, trace_encode
     import torch
-    from distil_multi import TASKS
+    from deeprubik.tokens.distil.catalog import LESSONS
 
     configure_cpu_threads(4)
     net, saved = load_token_net_cpu(CHECKPOINT)
@@ -59,15 +59,15 @@ def extract(names: list[str], n_states: int, seed: int) -> None:
         torch.manual_seed(seed)
         np.random.seed(seed)
         print(f"{name}: building ...", flush=True)
-        task = TASKS[name][1]("cpu", lambda _m: None)
-        tp = task.tp
+        task = LESSONS[name].task("cpu")
+        env = task.env
         states = task.sampler.sample(n_states)
         total = 0
         for part in states.split(16):
             # verify: the traced pass must give the same value and tokens as the network's own encode()
-            total = total + trace_encode(net, tp, part, verify=True)["enc_attn"].sum(0)
+            total = total + trace_encode(net, env, part, verify=True)["enc_attn"].sum(0)
         attn = (total / states.shape[0]).numpy().astype(np.float32)          # (layers, heads, N, N)
-        groups = groups_of(tp)
+        groups = groups_of(env)
         assert sum(n for _, n in groups) == attn.shape[-1], f"{name}: groups {groups} for {attn.shape[-1]} tokens"
         np.savez_compressed(OUT / f"{name}.npz", attn=attn, groups=json.dumps(groups), states=states.shape[0])
         print(f"{name}: {attn.shape[-1]} tokens {groups}, {states.shape[0]} states", flush=True)

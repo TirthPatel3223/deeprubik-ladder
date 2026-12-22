@@ -8,10 +8,11 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from core.acceptance import AcceptanceConfig, deep_scrambles, run_acceptance
-from core.harvest import WordAlgebra
-from core.ladder import Ladder, RungFailure
-from puzzles.toy.two_face_corners import LADDER
+from deeprubik.algebra.words import WordAlgebra
+from deeprubik.base.search import RungFailure
+from deeprubik.ladder.acceptance import AcceptanceConfig, deep_scrambles, run_acceptance
+from deeprubik.ladder.ladder import Ladder
+from deeprubik.puzzles.toy.two_face_corners import LADDER
 
 CFG = AcceptanceConfig(n_states=20, min_depth=10, max_depth=30, warmup=False)    # 2 failures allowed
 
@@ -116,7 +117,7 @@ def test_the_real_toy_ladder_passes(toy) -> None:
 
 
 def test_time_limits_scale_with_the_puzzle(toy, monkeypatch) -> None:
-    import core.acceptance as acc
+    import deeprubik.ladder.acceptance as acc
 
     puzzle = toy[0]
     assert acc.log10_states(puzzle) == pytest.approx(math.log10(29_160))       # the toy's exact state count

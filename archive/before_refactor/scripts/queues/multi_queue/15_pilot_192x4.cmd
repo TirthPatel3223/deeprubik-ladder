@@ -1,0 +1,2 @@
+rem Pilot joint run, size probe A: 8 puzzles, 2.75 M. --stop plateau (user, 2026-12-01: no fixed 120 min): diagnostics every 20 min (waste per puzzle and phase), full screens every 120 training min for an equal-time comparison with B; after 60 min a waste plateau runs a 4-state gate (all solved within 5% of the teacher) -> stop, else learning rate x0.3 (twice at most). 360 min safety cap.
+python -u scripts/distil_multi.py --tasks pilot --stop plateau --minutes 360 --min-minutes 60 --diag-minutes 20 --screen-minutes 120 --tag pilot_192x4 --require-teachers

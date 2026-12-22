@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import numpy as np
 
-from core.coset_table import build_table
-from core.harvest import ball, collisions, schreier_elements
-from core.ladder import Ladder
-from core.quotient import ActionSet, Quotient
-from puzzles.toy.two_face_corners import LADDER, STATE_COUNT
+from deeprubik.ladder.coset_table import build_table
+from deeprubik.ladder.harvest import ball, collisions, schreier_elements
+from deeprubik.ladder.ladder import Ladder
+from deeprubik.ladder.quotient import ActionSet, Quotient
+from deeprubik.puzzles.toy.two_face_corners import LADDER, STATE_COUNT
 
 
 def _quiet(_msg: str) -> None:

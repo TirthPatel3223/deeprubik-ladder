@@ -1,20 +1,27 @@
-"""Moves legal only in some states (core/legality.py) in the whole-puzzle search, walks and targets, checked by brute
-force on the 8-puzzle (puzzles/tiles.py), and the tile puzzles as the token network sees them."""
+"""Moves legal only in some states (deeprubik/sim/legality.py) in the whole-puzzle search, walks and targets, checked by brute
+force on the 8-puzzle (deeprubik/puzzles/tiles.py), and the tile puzzles as the token network sees them."""
 from __future__ import annotations
 
 import numpy as np
 import pytest
 import torch
 
-from puzzles import tiles
-from puzzles.toy.sliding import build_sliding
+from deeprubik.io.geometry import Placement
+from deeprubik.puzzles import tiles
+from deeprubik.puzzles.toy.sliding import build_sliding
+from deeprubik.tokens.pieces import build_piece_spec
+from deeprubik.whole.env import PhasedEnv
+from deeprubik.whole.search import phased_beam_search
+from deeprubik.whole.tiles import TableTeacher, build_whole
+from deeprubik.whole.walks import PhaseSampler, PhaseWalkConfig
+from tests.small_nets import make_whole
 
 DEV = "cuda" if torch.cuda.is_available() else "cpu"
 
 
 @pytest.fixture(scope="module")
 def eight():
-    puzzle, gap, model, ladder, wp = tiles.build_whole(3)
+    puzzle, gap, model, ladder, wp = build_whole(3)
     return puzzle, gap, model, ladder, wp
 
 
@@ -51,48 +58,41 @@ def test_mask_is_the_slide_rule(eight) -> None:
 
 def test_bfs_finds_every_legal_state(eight) -> None:
     *_, wp = eight
-    teacher = tiles.TableTeacher(wp, DEV)
+    teacher = TableTeacher(wp, DEV)
     assert teacher.n_states == tiles.STATE_COUNTS[3]                        # 9!/2
     assert float(teacher.dist.max()) == 31.0                                # the 8-puzzle's diameter
 
 
 def test_walks_stay_legal(eight) -> None:
     """Every state a PhaseSampler walk reaches is in the BFS table of legal states."""
-    from core.whole import PhaseSampler, TorchWhole, WholeConfig
-
     *_, wp = eight
-    teacher = tiles.TableTeacher(wp, DEV)
-    tw = TorchWhole(wp, DEV)
-    cfg = WholeConfig(depths=(40,), mix_walks=(40,), phase_weights=(1.0,))
-    sampler = PhaseSampler(tw, cfg, lambda _m: None)
+    teacher = TableTeacher(wp, DEV)
+    env = PhasedEnv(wp, DEV)
+    sampler = PhaseSampler(env, PhaseWalkConfig(depths=(40,), mix_walks=(40,), phase_weights=(1.0,)))
     x = sampler.sample(4000)
     teacher.misses = 0
     teacher.value(x)
     assert teacher.misses == 0
-    curve = sampler.match_curve(0, 0, tw.n_slots, n_walks=512, max_len=80)
+    curve = sampler.match_curve(0, 0, env.n_slots, n_walks=512, max_len=80)
     assert curve[-1] < 0.3                                                  # legal walks do mix the board
 
 
 def test_targets_and_search_respect_legality(eight) -> None:
     """DAVI's one-step target with the exact values is the exact value; the search finds legal optimal-ish paths."""
-    from core.whole import TorchWhole, WholeConfig, WholeValue, phased_beam_search
-
     puzzle, gap, model, ladder, wp = eight
-    teacher = tiles.TableTeacher(wp, DEV)
-    wv = WholeValue(wp, WholeConfig(res_dim=32, num_blocks=1, depths=(40,), mix_walks=(40,), phase_weights=(1.0,)),
-                    device=DEV, log=lambda _m: None)
-    wv._values = lambda states, _net: teacher.value(states)                 # the exact values as "network"
-    x = wv.sample(2000)
-    y = wv.bellman_targets(x, net=wv.target, zero=False)
+    teacher = TableTeacher(wp, DEV)
+    network, updater = make_whole(wp, DEV, res_dim=32, num_blocks=1, depths=(40,), mix_walks=(40,), phase_weights=(1.0,))
+    updater.values = lambda states, _net: teacher.value(states)             # the exact values as "network"
+    x = network.sampler.sample(2000)
+    y = updater.bellman_targets(x, network.state.target)
     exact = teacher.value(x)
     solved = exact == 0
     assert torch.allclose(y[~solved], exact[~solved])                       # min over LEGAL children only
-    tw = TorchWhole(wp, DEV)
     for vis in tiles.scrambles(puzzle, gap, 4, seed=11, min_depth=200, max_depth=400):
         vec = torch.as_tensor(wp.project(ladder.structure.decode(vis)), dtype=torch.uint8, device=DEV)
-        found = phased_beam_search(tw, teacher.value, vec, width=256)
+        found = phased_beam_search(network.env, teacher.value, vec, width=256)
         assert found is not None
-        acts, cost = found
+        acts, cost = found.moves, found.cost
         word = [int(wp.actions.words[a][0]) for a in acts]
         end = tiles.replay(puzzle, gap, vis, word)                         # raises on an illegal slide
         assert np.array_equal(end, puzzle.goal)
@@ -102,10 +102,8 @@ def test_targets_and_search_respect_legality(eight) -> None:
 def test_fifteen_puzzle_tokens() -> None:
     """The 15-puzzle as the token network sees it: 16 piece tokens on a flat board, 24 swap generators of order 2
     with no axis; the home distance of every tile is its Manhattan distance."""
-    from core.pieces import build_piece_spec
-
-    puzzle, gap, model, ladder, wp = tiles.build_whole(4)
-    spec = build_piece_spec(wp, tiles.frames(4), {})
+    puzzle, gap, model, ladder, wp = build_whole(4)
+    spec = build_piece_spec(wp, Placement(tiles.frames(4), None, {}))
     assert spec.n_tokens == 16
     assert spec.gen.shape[0] == 24 and np.all(spec.gen[:, 1] == 1)        # order 2
     assert np.all(spec.gen[:, 4] == 0) and np.all(spec.pg[..., 2] == 0)   # no axes

@@ -4,17 +4,52 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "deeprubik-ladder"
-version = "0.1.0"
-description = "Algebra-guided and learned search for twisty puzzles (Maltese Gear Cube first)."
-requires-python = ">=3.10"
+version = "0.2.0"
+description = "Learned, checked solvers for twisty puzzles, from their moves alone."
+readme = "README.md"
+requires-python = ">=3.11"
 dependencies = [
     "numpy>=2.0",
     "sympy>=1.14",
+    "psutil>=5.9",
+    # torch is needed too: install the CUDA build for your driver (Colab has it already)
 ]
 
 [project.optional-dependencies]
-gpu = ["torch>=2.2"]   # on Colab, torch is preinstalled; locally install the CUDA build for your driver
+gpu = ["torch>=2.2"]
+browser = ["onnx>=1.16", "onnxruntime>=1.18"]      # export and evaluate networks as a browser runs them
 test = ["pytest>=8"]
+dev = ["ruff>=0.6", "mypy>=1.11"]
+
+[project.scripts]
+deeprubik = "deeprubik.cli.main:main"
 
 [tool.setuptools.packages.find]
-include = ["core*", "puzzles*"]
+include = ["deeprubik*"]
+
+[tool.setuptools.package-data]
+"*" = ["*.json"]
+
+[tool.ruff]
+line-length = 130
+target-version = "py311"
+extend-exclude = ["archive", "visualization", "docs", "*.ipynb"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = [
+    "E731",   # a one-line lambda with a name reads well for small helpers
+    "E741",   # l is a length in formulas
+    "B905",   # zip without strict: the lengths are equal by construction, and strict= hides the pairs
+    "UP037",  # quoted annotations that name the class itself
+]
+
+[tool.ruff.lint.per-file-ignores]
+# their small functions are used up within the loop step that defines them
+"deeprubik/ladder/design.py" = ["B023"]
+"deeprubik/ladder/subgroup_chain.py" = ["B023"]
+
+[tool.mypy]
+packages = ["deeprubik"]
+python_version = "3.11"
+ignore_missing_imports = true

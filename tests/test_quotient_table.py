@@ -5,10 +5,11 @@ import numpy as np
 import pytest
 import torch
 
-from core.coset_table import build_table, build_table_torch, table_solve
-from core.gather_engine import bfs_level_sizes
-from core.quotient import ActionSet, Quotient, TorchQuotient
-from puzzles.toy.two_face_corners import STATE_COUNT
+from deeprubik.ladder.coset_table import build_table, build_table_torch, table_solve
+from deeprubik.ladder.quotient import ActionSet, Quotient
+from deeprubik.ladder.rung_env import RungEnv
+from deeprubik.puzzles.toy.two_face_corners import STATE_COUNT
+from deeprubik.sim.gather import bfs_level_sizes
 
 DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
 
@@ -56,7 +57,7 @@ def test_table_walk_is_optimal_and_reaches_the_goal(toy) -> None:
 @pytest.mark.parametrize("device", DEVICES)
 def test_torch_quotient_and_table_match_numpy(toy, device: str) -> None:
     q = _full_quotient(toy)
-    tq = TorchQuotient(q, device)
+    tq = RungEnv(q, device)
     rng = np.random.default_rng(2)
     states = np.stack([q.apply_word(q.goal, rng.integers(0, 4, size=20).tolist()) for _ in range(64)])
     t_states = torch.as_tensor(states, device=device)

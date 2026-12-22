@@ -1,7 +1,7 @@
 // The Curvy Copter Plus legality oracle for the browser: which turn each of the 36 move tokens makes in a state
-// (or -1 where it is blocked), and the state after a turn. Same answers as puzzles/curvy/oracle.py, computed
+// (or -1 where it is blocked), and the state after a turn. Same answers as deeprubik/puzzles/curvy/oracle.py, computed
 // sparsely (a state occupies 68 of 696 poses) instead of by dense matrix products. Tables come from
-// scripts/export_curvy_browser.py: curvy_oracle.json (header) and curvy_oracle.bin (large tables).
+// python -m deeprubik export oracle: curvy_oracle.json (header) and curvy_oracle.bin (large tables).
 //
 // A state is an Int16Array of n_pieces pose ids (piece i is at pose state[i]).
 

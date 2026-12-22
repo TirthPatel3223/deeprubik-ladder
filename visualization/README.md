@@ -1,6 +1,6 @@
 # Maltese Gear Cube Transformer — Attention Visualizations
 
-Standalone, **CPU-only (0 VRAM)** attention analysis and heatmap suite for the Maltese Gear Cube piece-token transformer (`core/token_net.py`, `core/pieces.py`).
+Standalone, **CPU-only (0 VRAM)** attention analysis and heatmap suite for the Maltese Gear Cube piece-token transformer (`deeprubik/tokens/net.py`, `deeprubik/tokens/pieces.py`).
 
 No files outside `visualization/` are modified.
 

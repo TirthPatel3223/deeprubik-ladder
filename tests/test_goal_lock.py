@@ -1,4 +1,4 @@
-"""The goal-locking rule (core/goal_lock.py): lock a piece only where the moves could otherwise turn the whole puzzle."""
+"""The goal-locking rule (deeprubik/io/goal_lock.py): lock a piece only where the moves could otherwise turn the whole puzzle."""
 from __future__ import annotations
 
 import json
@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from core.goal_lock import choose_lock, natural_sides
+from deeprubik.io.goal_lock import choose_lock, natural_sides
 
 PG = Path(__file__).resolve().parents[1] / "data" / "corpus" / "pg"
 
@@ -22,9 +22,9 @@ def exported(name: str) -> dict:
 
 def stats(data: dict) -> tuple[int, int, int]:
     """(points no move touches, piece tokens, moves)."""
-    from core.geometry import compile_geometry, geometry_from_dict
-    from core.perm_model import build_point_model
-    from core.structure import analyse
+    from deeprubik.algebra.perm_model import build_point_model
+    from deeprubik.algebra.structure import analyse
+    from deeprubik.io.geometry import compile_geometry, geometry_from_dict
 
     model = build_point_model(compile_geometry(geometry_from_dict(data)).puzzle)
     gens = np.asarray(model.gens)

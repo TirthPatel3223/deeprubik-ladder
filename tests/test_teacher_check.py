@@ -1,6 +1,7 @@
-"""The teacher gate (core/teacher_check.py): a teacher passes only with 50 states of 2,000-5,000 moves, all solved,
+"""The teacher gate (deeprubik/whole/teacher_check.py): a teacher passes only with 50 states of 2,000-5,000 moves, all solved,
 in a report about the teacher as it is now."""
-from core.teacher_check import check_report, report_path
+from deeprubik.utils.paths import DATA
+from deeprubik.whole.teacher_check import check_report, report_path
 
 
 def report(n=50, lo=2000, hi=5000, verdict="PASS", solved=None, fp="abc"):
@@ -33,5 +34,5 @@ def test_a_report_about_another_version_of_the_teacher_does_not():
 
 
 def test_report_paths():
-    assert report_path("pg_3x3x3").as_posix() == "data/corpus/ladders/pg_3x3x3/acceptance.json"
-    assert report_path("maltese").as_posix() == "data/universal/teacher_tests/maltese.json"
+    assert report_path("pg_3x3x3") == DATA / "corpus" / "ladders" / "pg_3x3x3" / "acceptance.json"
+    assert report_path("maltese") == DATA / "universal" / "teacher_tests" / "maltese.json"

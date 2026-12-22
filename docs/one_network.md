@@ -1,5 +1,8 @@
 # One network for the whole puzzle
 
+> Scripts named here (`scripts/...`) are the ones the measurements were made with. They are in `archive/before_refactor/`;
+> `docs/architecture.md` lists the command that replaces each.
+
 Branch `reward-shaped-rl`. The ladder solver (`docs/hierarchical_solver.md`) gives every large rung its own value
 network and every small rung an exact table, and solves one rung at a time. This note is about replacing all of
 them with one value network that sees the whole puzzle, trained like DAVI from the goal, with a reward shaped by
@@ -8,14 +11,14 @@ the ladder's rungs. The ladder's macro discovery is kept: its macros are the net
 **Legend.** `[measured]` = computed in this project; the command that reproduces it is named. `[src]` = from a
 source listed at the end.
 
-The goal set for it: every acceptance state solved (100 deep scrambles, `core/acceptance.py`), with shorter
+The goal set for it: every acceptance state solved (100 deep scrambles, `deeprubik/ladder/acceptance.py`), with shorter
 solutions than the ladder's (90.0 steps on the Tangram Cube Extreme, 406.1 quarter turns on the Maltese Gear Cube).
 
 ---
 
 ## 1. Design
 
-`core/whole.py`; trained by `scripts/train_whole.py`, accepted by `scripts/accept_whole.py`.
+`deeprubik/whole/value.py`; trained by `scripts/train_whole.py`, accepted by `scripts/accept_whole.py`.
 
 - **State.** Every rung's feature vector side by side (Tangram Extreme: 80 slots; Maltese: 97). The network sees
   only these; it is never told which rungs are solved.
@@ -51,7 +54,7 @@ solutions than the ladder's (90.0 steps on the Tangram Cube Extreme, 406.1 quart
   Uniform walks over all actions would not do: on the Maltese cube 6 of the 1,492 actions are primitive moves, so
   a 100-action walk has none 67% of the time, and the network would almost never see the unsolved corners every
   real scramble starts with.
-- **Targets.** The one-step Bellman backup of `core/davi.py` over the actions the mask allows. There is no
+- **Targets.** The one-step Bellman backup of `deeprubik/updaters/value.py` over the actions the mask allows. There is no
   walk-cost bound (`ub_walk`): under the mask the reversed walk is not always a legal path. The target network
   is refreshed when the loss falls below `--loss-thresh` (DeepXube's rule, with the loss in units of the mean
   action cost squared), and at least every 4 updates.
@@ -62,7 +65,7 @@ solutions than the ladder's (90.0 steps on the Tangram Cube Extreme, 406.1 quart
   the double estimator of double Q-learning and TD3. Each state's children are still valued once, so only the
   training step doubles. The search uses network a alone (`--twin-search mean` uses both, at twice the cost).
 - **Search.** One beam search from the scramble to the goal, each state expanded with its own phase's actions.
-  Unlike `core/search.py`, a state already expanded is expanded again when a cheaper path reaches it: macros cost
+  Unlike `deeprubik/pathfinding/beam.py`, a state already expanded is expanded again when a cheaper path reaches it: macros cost
   several moves and primitive moves one, so the first path to a state is often not the cheapest. On the toy
   puzzle the old rule returned a 14-move path where 12 is optimal, with the exact values.
   `[measured: tests/test_whole.py]` The next beam is built from chunks of at most 2^21 children, merged into a

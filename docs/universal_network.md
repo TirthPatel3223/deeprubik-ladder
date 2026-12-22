@@ -1,7 +1,10 @@
 # One network for many puzzles
 
+> Scripts named here (`scripts/...`) are the ones the measurements were made with. They are in `archive/before_refactor/`;
+> `docs/architecture.md` lists the command that replaces each.
+
 Branch `universal-network`. Today every puzzle gets its own networks: one per learned rung of its ladder
-(`docs/hierarchical_solver.md`, `docs/autonomy.md`), or one for the whole puzzle (`core/whole.py`,
+(`docs/hierarchical_solver.md`, `docs/autonomy.md`), or one for the whole puzzle (`deeprubik/whole/value.py`,
 `docs/one_network.md`). This note is the research and the plan for one network that is trained on many puzzles,
 solves all of them, and adapts quickly to puzzles it never saw.
 
@@ -96,7 +99,7 @@ Earlier decisions that still hold:
 
 ## 3. The design
 
-### 3.1 Tokens, colours and geometry (`core/tokens.py`)
+### 3.1 Tokens, colours and geometry (`deeprubik/tokens/spec.py`)
 
 **One token per coordinate of the `GatherPuzzle`.**
 - From a 3D model these are the positions: 120 on the Tangram Extreme, 66 stickers and 54 holes.
@@ -129,7 +132,7 @@ state side.
 
 **Static relations**, as attention biases:
 - same orbit;
-- same piece, from the pair-orbit test of `core/structure.py` (`discover.linked_orbits` is the wrong
+- same piece, from the pair-orbit test of `deeprubik/algebra/structure.py` (`discover.linked_orbits` is the wrong
   relation: it links the Tangram's orbits 0 and 6, which are different pieces);
 - position-graph distance (fewest generator applications taking p to q);
 - with geometry: Legendre polynomials of u_p.u_q (spherical harmonics already contracted pairwise), n_p.n_q
@@ -138,7 +141,7 @@ state side.
 The network is therefore invariant to rotating or mirroring the whole puzzle, to renumbering positions and
 actions, and to recolouring. Per-token spherical harmonics of u would not be invariant.
 
-**The sphere is kept as data.** `puzzles/davids_gear/tables.json` already has `centroid_3d` and `sphere_point`
+**The sphere is kept as data.** `deeprubik/puzzles/davids_gear/tables.json` already has `centroid_3d` and `sphere_point`
 per position. Normals are needed too: 12 Tangram position pairs share a centroid.
 
 ### 3.2 State and dynamics: `TorchPair`
@@ -150,7 +153,7 @@ A state is one uint8 row, [quotient S | visible D].
 - `Structure.decode` is used once per solve, only to start the quotient half. Its choice among identical
   pieces never reaches the network.
 
-### 3.3 The network (`core/token_net.py`)
+### 3.3 The network (`deeprubik/tokens/net.py`)
 
 - **Trunk**: a pre-norm transformer with RMSNorm over the D tokens, using scaled dot-product attention with an
   additive float bias. There is no Triton on this Windows laptop, so no FlexAttention and no `torch.compile`.
@@ -166,7 +169,7 @@ A state is one uint8 row, [quotient S | visible D].
     gives A(s,a).
   - Q(s,a) = c(a) + H(child) + r(s) + A(s,a), so A learns r(child) - r(s), a number on the scale of one
     action.
-- **Masks**: phase masks (ladder) and legality masks (`core/partial.py`).
+- **Masks**: phase masks (ladder) and legality masks (`deeprubik/sim/partial.py`).
 
 ### 3.3a Three groups of tokens (the user's design, 2026-11-29)
 
@@ -176,7 +179,7 @@ accepted every proposed default:
 - The goal is folded into the position tokens (correct, colour match M), not given as tokens of its own: twice the
   tokens is about 4x the attention, and colour ids mean nothing except as relations.
 - One generator token per turning region: the Tangram's U, D, F, R, L (U and D share a line) and the Maltese's U, L,
-  F. Found without geometry: moves that are powers of one permutation (`core.tokens.generator_families`).
+  F. Found without geometry: moves that are powers of one permutation (`deeprubik.tokens.structure.generator_families`).
 - Geometry enters as pairwise invariants only, never as raw coordinates. A 3D model is required from now on.
 - Solved goal only. An unseen puzzle takes its macros and masks from the ladder designer.
 - Exact per-sticker effect features are allowed. Laptop scale (10-50 M parameters).
@@ -189,7 +192,7 @@ moved, moves in the family, has geometry. Relations, as attention biases:
 - to generators: self, commute, axis cosine (signed and absolute), overlap of the regions.
 
 Axes come from the 3D model's rotation by the right-hand rule (`rotation_axis`). The Maltese's come from
-`puzzles/maltese_gear/geometry.py`; its frames use the face axis nearest each centroid as the normal, exact for face
+`deeprubik/puzzles/maltese_gear/geometry.py`; its frames use the face axis nearest each centroid as the normal, exact for face
 stickers and 22.5 deg off for a gear's cap. Measured: the Tangram's U and D axes are opposite and commute, F, R, L
 are 120 deg apart; the Maltese's three are orthogonal.
 
@@ -256,8 +259,8 @@ per phase; regret in quarter turns per decision against the ladder teacher]`:
   parity (R^2 of an additive model 0.01), like decoding a binary code. gear_rot is not additive either (R^2 -0.07),
   yet the single network learns it: unexplained.
 
-**The representation** (`core/pieces.py`, `--pieces`). One token per slot of every kind of piece found by
-`core/structure.py`; the Maltese has 73 (7 corners, 18 ring pieces, 24 gear colours, 24 gear rotations), against 144
+**The representation** (`deeprubik/tokens/pieces.py`, `--pieces`). One token per slot of every kind of piece found by
+`deeprubik/algebra/structure.py`; the Maltese has 73 (7 corners, 18 ring pieces, 24 gear colours, 24 gear rotations), against 144
 sticker tokens. Its state is the `full` feature of every orbit, a third part of each paired state
 [ladder features | stickers | piece classes], stepped exactly by every action. Per token: correct; the fewest moves
 to a slot where the piece would look solved, orientation included; its turn relative to that slot; the share of
@@ -316,7 +319,7 @@ used; paused in the student's searches, resumed after the finished states.
 
 ### 3.4 Search
 
-**Only the network solves** (the user's direction, 2026-11-27). `core.token_q.TokenSolver` uses the token network
+**Only the network solves** (the user's direction, 2026-11-27). `deeprubik.tokens.solver.TokenSolver` uses the token network
 and the phased search, and nothing else.
 - There is no table and no fall-back to the ladder's solver.
 - From the ladder the network takes its macros (the actions) and its phases, applied as masks in training and in
@@ -361,7 +364,7 @@ and the phased search, and nothing else.
     trunk or the features are.
 - **Gate B**: Q-learning on the Tangram alone gives PASS at about 80 steps within 60 s per state.
 - **Gate C**: a corpus of at least 50 verified puzzles in at least 8 families (cubing.js exporter, compiled by
-  `core/geometry.py`).
+  `deeprubik/io/geometry.py`).
 - **Gate D**: multi-puzzle pretraining on 16-64 puzzles. Every training puzzle passes a 16-state screen.
 - **Gate E**: held-out puzzles reach PASS several times faster than from scratch, and the curve over
   N = 4 ... 256 decides the corpus size and the compute.
@@ -378,7 +381,7 @@ and the phased search, and nothing else.
 5. **Representation gaps.**
    - Puzzles with no 3D model get structural features only.
    - Stickers that turn in place need an in-plane direction.
-   - `core/geometry.py` compiles half-space moves only.
+   - `deeprubik/io/geometry.py` compiles half-space moves only.
    - Puzzles with no fixed piece need canonicalisation.
 6. **Bandaged puzzles** need a batched legality oracle. Route H (solve on the home puzzle after the shape front
    end) comes first.
@@ -395,12 +398,12 @@ and the phased search, and nothing else.
 
 - 2026-11-26: research, plan and decisions. The branch merges `bandaged-puzzles` and `reward-shaped-rl`.
 - 2026-11-27, the code exists and is checked:
-  - `core/tokens.py`, `core/token_net.py`, and Q-ranked search in `core/whole.py` (`child_score`, `rerank`).
+  - `deeprubik/tokens/spec.py`, `deeprubik/tokens/net.py`, and Q-ranked search in `deeprubik/whole/value.py` (`child_score`, `rerank`).
   - `tests/test_tokens.py` checks: coordinate maps and effects against the toy, Maltese and Tangram simulators;
     each Maltese gear's colour glued to its counter; geometry features unchanged by rotations and reflections;
     the network unchanged by renumbering tokens or recolouring; and the search ranking by exact scores is
     optimal.
-  - The stratified sampler is now `core.whole.PhaseSampler`, and `tests/test_whole.py` still passes.
+  - The stratified sampler is now `deeprubik.whole.walks.PhaseSampler`, and `tests/test_whole.py` still passes.
 - **Gate 0** `[measured: python scripts/probe_qhead.py --puzzle toy --ladder table --teacher exact --minutes 3
   --d 64 --layers 3 --heads 4 --d-effect 16 --hidden 64 ... --tag gate0; data/universal/probe/toy/gate0.json]`.
   - Setup: a 0.16 M-parameter student, distilled from the exact cost-to-go for 3 minutes, beam 256, on the 16
@@ -416,7 +419,7 @@ and the phased search, and nothing else.
   - The student's V on every child gave 12.75 on 8 states, where the teacher gave 12.5.
   - Every search solved every state. With kappa 1 the Q head is one move off optimal on average, the limit of
     the `tests/test_whole.py` criterion. Re-valuing the 2 x width best children closes most of the gap.
-- **Q-learning works end to end on the toy** (`core/token_q.py`, `scripts/train_tokens.py`).
+- **Q-learning works end to end on the toy** (`deeprubik/tokens/qlearning.py`, `scripts/train_tokens.py`).
   `[measured: python scripts/train_tokens.py --puzzle toy --ladder table --radius 4 --baseline none --minutes 4
   --beam 256 --d 64 --layers 3 ...]`
   - From scratch, every one of the 16 test states is solved after one minute, at cost about 14.7 against the
@@ -469,7 +472,7 @@ and the phased search, and nothing else.
 - **The corpus** `[measured: tools/pg_export/export.mjs --named --grid; python scripts/build_corpus.py --orders 80
   --max-stickers 400; data/corpus/manifest.json]`.
   - Exported: the 72 named PuzzleGeometry puzzles and 135 generated "solid + cut type + depth" descriptions.
-  - 207 files; 161 compile and pass the checks of `core/geometry.py` (no move cuts a piece, orders, inverses);
+  - 207 files; 161 compile and pass the checks of `deeprubik/io/geometry.py` (no move cuts a piece, orders, inverses);
     46 were skipped as larger than 400 stickers; none failed.
   - Deduplicating by invariants (positions, moves, orbit sizes, Cayley-ball sizes to depth 3, group order) leaves
     **92 unique puzzles in 20 families** (solid x cut types).
@@ -606,7 +609,7 @@ and the phased search, and nothing else.
   - The periodic diagnostics show the effect head improving through the run: recall@8 0.25 at step 1,700, 0.40
     at 11,900, 0.49 at 18,500.
   - Still 7 steps behind the teacher (78.3), so Gate A's 3-step criterion is not met. Gate B uses both changes.
-- **Time limits now scale with the puzzle** (`core.acceptance.time_scale`). The limit is 60 s x (coordinates /
+- **Time limits now scale with the puzzle** (`deeprubik.ladder.acceptance.time_scale`). The limit is 60 s x (coordinates /
   120) x (digits of the state count / 28.68), at least 60 s.
   - The Tangram keeps 60 s, and the Maltese gets 176 s (144 coordinates, 10^70.0 states).
   - The state count is exact (Schreier-Sims on the labelled points) and cached by fingerprint in
@@ -614,7 +617,7 @@ and the phased search, and nothing else.
   - The scaling applies to the acceptance test and to every training script's test searches. An explicit limit is
     kept as given.
   - Two changes to try next, on the same 1-hour probe as Gate A; both are off by default:
-    - **A listwise ranking loss** (`--rank-weight`, `core.token_q.rank_loss`). The centred loss weighs all 163
+    - **A listwise ranking loss** (`--rank-weight`, `deeprubik.tokens.qlearning.rank_loss`). The centred loss weighs all 163
       actions alike, though a search needs only the best few in order. The ranking loss is a KL divergence
       between the teacher's and the student's softmax over -Q / tau, so the actions near the best carry the
       weight.
@@ -769,7 +772,7 @@ and the phased search, and nothing else.
 - **Maltese, one network distilled from its ladder** `[measured: python scripts/distil_whole.py --puzzle maltese
   --res-dim 2000 --blocks 4 --minutes 240 --teacher-test (--rung-keys from 90 min on); scripts/accept_whole.py
   --budget 250 --rung-keys; scratchpad why_fail.py]`
-  - Teacher V_T (`core/ladder_teacher.py`): the corners, gear_parity and gear_rot tables and the gear_col and ring
+  - Teacher V_T (`deeprubik/whole/ladder_teacher.py`): the corners, gear_parity and gear_rot tables and the gear_col and ring
     rung networks, plus the later rungs' mixed means. Student: a 2000 x 4 `WholeValue`, 42.5 M parameters, fitted
     by regression (no bootstrapping) on walk states, the teacher's best child and 4 random children.
   - Searched with the old duplicate rule, V_T itself solved 6 of the 16 test states, and the student 7, 8 and 5
@@ -820,33 +823,33 @@ The Megaminx was dropped: the ladder designer's proposal alone passed 16 GB of R
 dodecahedron and the order-5 turns.
 
 **What was built and checked**
-- **One goal per puzzle** (`core/goal_lock.py`, `scripts/unlock_corpus.py`). The cubing.js exporter locked a corner on
+- **One goal per puzzle** (`deeprubik/io/goal_lock.py`, `scripts/unlock_corpus.py`). The cubing.js exporter locked a corner on
   every puzzle. Now a piece is locked only where the moves could otherwise turn the whole puzzle: a cut through the
   centre, or a larger group without the lock (the 4x4x4: 24x). The 3x3x3, 5x5x5, Pyraminx and Helicopter are unlocked
   (same group orders; the odd cubes keep their fixed centres). The exporter's versions stay as `<name>.locked.json`.
-- **One representation** (`core.token_multi.build_distil_task`). Every puzzle gets piece tokens, a 3D frame on every
+- **One representation** (`deeprubik.tokens.tasks.distil_task`). Every puzzle gets piece tokens, a 3D frame on every
   token, generator tokens, the goal only through equality, and no puzzle id. The "has axis" flag is now per generator:
-  - David's Gear's U, F and L axes are found by a rigid fit (`core.tokens.rigid_axes`: -y, -z, +x, the Maltese
+  - David's Gear's U, F and L axes are found by a rigid fit (`deeprubik.io.geometry.rigid_axes`: -y, -z, +x, the Maltese
     convention); its G and the tiles' slides get none.
   - `tests/test_uniform_representation.py` checks all of it, and that the Maltese inputs and its 382-min network's
     values are unchanged bit for bit (`tests/maltese_reference.py`, reference from 8dc6e37).
-- **Tiles** (`puzzles/tiles.py`, `core/legality.py`). The board is modelled as swaps of neighbouring cells, a swap legal
+- **Tiles** (`deeprubik/puzzles/tiles.py`, `deeprubik/sim/legality.py`). The board is modelled as swaps of neighbouring cells, a swap legal
   only when it moves the gap. Only the walks, the DAVI targets, the labels and the search apply the mask; the network
   is unchanged.
   - The swaps' position graph is the grid, so a tile's home distance is its Manhattan distance.
   - `tests/test_legality.py` (brute force on the 8-puzzle): 181,440 states, diameter 31, exact targets, optimal and
     legal searches.
-- **Teacher sizes** (`core/autotrain.py`). A new rung network is sized by the rung's estimated cosets: 256x2 up to
+- **Teacher sizes** (`deeprubik/ladder/autotrain.py`). A new rung network is sized by the rung's estimated cosets: 256x2 up to
   ~1e10, 512x3 up to ~1e25, 1000x4 above. A width repair steps up one class. Before, every rung network was 1000x4
   (7-9 M parameters). Already-trained teachers are kept.
-- **Shared distillation code** (`core/distill.py`), used by `scripts/probe_qhead.py` and the new trainer
+- **Shared distillation code** (`deeprubik/tokens/distil/losses.py`), used by `scripts/probe_qhead.py` and the new trainer
   `scripts/distil_multi.py`.
   - Each step is the Maltese V-only recipe; an effective batch of 2,048 by gradient accumulation, one puzzle per
     micro-batch.
   - Puzzles are weighted by progress after each screen; pause, stop and resume work.
   - `tests/test_distil_multi.py`: the accumulated gradient equals one batch of 2,048 to 1e-4.
 - Measured training speed on the laptop, by network size: `scripts/bench_token_net.py`.
-- **GPU use (2026-11-30).** The rung trainer (`core/davi.py`), the whole-puzzle trainer (`core/whole.py`) and the
+- **GPU use (2026-11-30).** The rung trainer (`deeprubik/updaters/value.py`), the whole-puzzle trainer (`deeprubik/whole/value.py`) and the
   student (`scripts/distil_multi.py`) now use fused Adam/AdamW, and read the loss once per update instead of once per
   step. A per-step read made the CPU wait for the GPU 100 times per update.
   - Measured on the 3x3x3's rungs:
@@ -881,11 +884,11 @@ dodecahedron and the order-5 turns.
 - Retraining rung 1 with a target copy every update did not help: mean target 11 -> 12.6 in 10 min, beam-1,024
   solutions 67.7 -> 75.7 moves. It was stopped, and the old network kept (`scripts/retrain_rung.py`, kept for later).
 
-**Every teacher passes a test before a student learns from it** (`core/teacher_check.py`).
+**Every teacher passes a test before a student learns from it** (`deeprubik/whole/teacher_check.py`).
 - The test: 50 random states, each scrambled by 2,000 to 5,000 random moves (legal slides for tiles, seed 2026). The
   teacher's own search must solve all of them, and every solution is replayed on the simulator.
 - How each teacher is tested:
-  - ladders: `core/acceptance.py`, through `scripts/auto.py --accept-n 50` for new teachers and `scripts/accept.py --n 50`
+  - ladders: `deeprubik/ladder/acceptance.py`, through `scripts/auto.py --accept-n 50` for new teachers and `scripts/accept.py --n 50`
     for existing ones;
   - tiles: `scripts/accept_tiles.py`.
 - The verdict must be PASS or PASS_SLOW.
@@ -917,12 +920,12 @@ The full 13-puzzle run goes to Colab: `scripts/pack_for_colab.py`, then `tools/c
   its stop rule saw the problem.
 - Calibration across every trained rung: 0.80-0.98 for the converged ones; 0.28 (5x5x5 edges, 2^118.9) and 0.19
   (Pentultimate corners, 2^84.3) for the two weak ones. Both had stopped rising, so more training was no cure.
-- **Designer rule 5** (`core/discover.py`, `scripts/auto.py --max-single-move-bits`, default off): a learned rung
+- **Designer rule 5** (`deeprubik/ladder/design.py`, `scripts/auto.py --max-single-move-bits`, default off): a learned rung
   solved with single moves has at most 2^cap cosets; macro rungs are not capped. A dry run at 2^64 split the
   5x5x5's first rung into wing orbit 0 (2^51.5, single moves), then the rest of the edges on 6-move macros. The
   predicted length goes from 165 to about 186 moves. At 2^80 the first rung stays 2^79 on single moves, so that cap
   was not used.
-- **Rung stop rule** (`core/autotrain.py`): phase B also waits until values/cost has not risen by 0.02 in 3 tests. The
+- **Rung stop rule** (`deeprubik/ladder/autotrain.py`): phase B also waits until values/cost has not risen by 0.02 in 3 tests. The
   kept network is the latest within 2% of the best mean cost, not an earlier one with less propagated values. Each
   test logs values/cost. `scripts/check_rung_values.py` refuses a ladder with a learned rung below 0.5.
 - **Specialist stop rule** (`scripts/distil_multi.py --stop plateau`): the run stops on diminishing returns, not a
@@ -1023,12 +1026,12 @@ The full 13-puzzle run goes to Colab: `scripts/pack_for_colab.py`, then `tools/c
 
 ## 8. Rule 6: rungs that are subgroups (2026-12-02, design only, nothing trained)
 
-**Why.** The designer's rungs (`core/discover.py`) all say "solve these pieces". So every later rung must keep them
+**Why.** The designer's rungs (`deeprubik/ladder/design.py`) all say "solve these pieces". So every later rung must keep them
 solved, which on a cube needs 3-cycle macros. The 5x5x5 v2 edge rung mixed in ~151 macro actions and no network learned
 it; every rung that trained mixed in 7-24. The 6x6x6 would need more such rungs. Asked by the user: "find a solution
 that works so that we can have 6 by 6 in the training as well".
 
-**The idea** (`core/subgroup_chain.py`, `scripts/design_subgroup_chain.py`). A rung's goal is "the state can now be
+**The idea** (`deeprubik/ladder/subgroup_chain.py`, `scripts/design_subgroup_chain.py`). A rung's goal is "the state can now be
 finished with fewer kinds of move": a chain G = H_0 > H_1 > ... > 1 of subgroups generated by powers of the moves.
 Rung i solves H_i -> H_{i+1} with H_i's own moves: single turns or half turns, so walks mix fast however many rungs
 come before. Thistlethwaite's and Kociemba's 3x3x3 methods and the big-cube reductions are chains of this kind. Here

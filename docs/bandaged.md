@@ -1,5 +1,8 @@
 # Bandaged and jumbling puzzles
 
+> Scripts named here (`scripts/...`) are the ones the measurements were made with. They are in `archive/before_refactor/`;
+> `docs/architecture.md` lists the command that replaces each.
+
 Puzzles where a move is legal only in some states: bandaged cubes, sliding puzzles, and jumbling
 puzzles such as Meffert's Curvy Copter Plus. The pipeline handles the class where the move just made can
 always be undone. It needs no information beyond the puzzle itself: the loops, macros, ladder and networks
@@ -44,8 +47,8 @@ So the puzzle is reduced to an ordinary one first, and the ladder solves that.
 - Take the breadth-first spanning tree of the shape graph. Every edge u -m-> v outside the tree gives the loop
   `path(u) · m · path(v)⁻¹`.
 - These loops generate the vertex group: Schreier's lemma for groupoids. The pipeline already uses the same
-  lemma on coset graphs (`core/harvest.py`, Schreier generators).
-- `core/groupoid.py` computes every such loop, cheapest first, and sifts each one through a stabiliser chain
+  lemma on coset graphs (`deeprubik/ladder/harvest.py`, Schreier generators).
+- `deeprubik/algebra/groupoid.py` computes every such loop, cheapest first, and sifts each one through a stabiliser chain
   (a sympy base and strong generating set, as numpy arrays) of the loops kept so far. A loop that is not yet
   an element is kept and the chain rebuilt.
 - Once all are sifted, the kept loops provably generate the whole group, and its order is exact.
@@ -95,14 +98,14 @@ Commuting two moves is never done on physical words: on a bandaged puzzle the mo
 
 ## 3. Giving the pipeline such a puzzle
 
-`python scripts/auto.py --tables FILE`, `--geometry FILE` or `--puzzle NAME`, exactly as for any puzzle:
+`python -m deeprubik auto` with a file or a name, exactly as for any puzzle:
 
-- **Tables** (`core/puzzle_io.py`). A gather-table file with `empty` (the colour of an unoccupied position),
+- **Tables** (`deeprubik/io/tables.py`). A gather-table file with `empty` (the colour of an unoccupied position),
   `blockers` (per move, the positions that must be empty for it) and `inverse` (required: blockers do not
   determine an inverse's blockers). Optional: `tokens`, `cost`, `axis`.
   - Two moves may share a table if their blockers differ. Sliding a tile from cell 4 to 5 or from 5 to 4
     swaps the same two cells.
-- **A 3D model with flat cuts** (`core/geometry.py`, `compile_bandaged_geometry`). A `puzzle-geometry/1` model
+- **A 3D model with flat cuts** (`deeprubik/io/geometry.py`, `compile_bandaged_geometry`). A `puzzle-geometry/1` model
   that says `"blocking": "allowed"`, with turns that generate a finite group.
   - A breadth-first search over the occupied *placements* (a kind of piece at a set of world vertices) finds
     every shape. A move is legal when no occupied placement crosses its cut.
@@ -110,7 +113,7 @@ Commuting two moves is never done on physical words: on a bandaged puzzle the mo
     frame, so a frame alone would not tell them apart.
   - The tables are checked against a whole-piece engine that has its own legality test.
   - Without the opt-in, the model is refused as before, so a cut error in an always-legal model still fails.
-- **A simulator's own engine** (format `puzzle-partial/1`, `core/partial_io.py`).
+- **A simulator's own engine** (format `puzzle-partial/1`, `deeprubik/io/partial.py`).
   - When legality is too specific to recompute in Python (swept collisions, stops that depend on the state),
     the simulator exports its shape graph and the pipeline verifies it.
   - This is how the Curvy Copter and the Curvy Copter Plus come in (section 5).
@@ -119,8 +122,8 @@ Commuting two moves is never done on physical words: on a bandaged puzzle the mo
 
 | Puzzle | Shapes | Vertex group | Reachable states | Home moves | Acceptance |
 |---|---|---|---|---|---|
-| 8-puzzle (`puzzles/toy/sliding.py`) | 9 | 20,160 = 8!/2 | 181,440 (brute force) | 8 loops of 4-8 moves, no plain move | PASS, 100/100, 26.5 moves mean (13-43), every move checked |
-| Bandaged 2x2x2, UFR+UBR fused (`puzzles/toy/bandaged_cube.py`) | 9 | 3,240 | 29,160 = 9 x 3,240 (brute force) | 14 loops of 3-5 moves | solver checked on 30 deep states |
+| 8-puzzle (`deeprubik/puzzles/toy/sliding.py`) | 9 | 20,160 = 8!/2 | 181,440 (brute force) | 8 loops of 4-8 moves, no plain move | PASS, 100/100, 26.5 moves mean (13-43), every move checked |
+| Bandaged 2x2x2, UFR+UBR fused (`deeprubik/puzzles/toy/bandaged_cube.py`) | 9 | 3,240 | 29,160 = 9 x 3,240 (brute force) | 14 loops of 3-5 moves | solver checked on 30 deep states |
 
 `[measured: tests/test_groupoid.py; the 8-puzzle acceptance with scripts/auto.py --tables]`.
 
@@ -147,7 +150,7 @@ engine's own move resolution per placement and per pair of pieces.
   placement (see the batched legality oracle below, which works on poses). The plain Copter has no such fact,
   so its shape graph, keyed by placements, is exact.
 
-The pipeline verifies the export (`core/partial_io.py`) and then does everything else: loops, generators,
+The pipeline verifies the export (`deeprubik/io/partial.py`) and then does everything else: loops, generators,
 proof, the home puzzle. It uses no algorithm from the simulator; the simulator's scramble macros, for
 instance, are not read.
 
@@ -200,7 +203,7 @@ instance, are not read.
   `src/curvy/state.ts:305` say a stop's cut must be crossed just before *and* just after. The code
   (`state.ts:348`) accepts before *or* after. The export follows the code.
 
-**Curvy Copter Plus: the shape graph does not fit.** `[measured: puzzles/curvy/curvy-copter-plus.summary.json]`
+**Curvy Copter Plus: the shape graph does not fit.** `[measured: deeprubik/puzzles/curvy/curvy-copter-plus.summary.json]`
 - 68 pieces and 96 stickers; 500 placements (36 edge, 80 corner, 144 petal, 240 triangle) and 696 positions.
   Every placement had been reached by depth 5.
 - The search stopped at its 21 GB memory budget:
@@ -222,7 +225,7 @@ instance, are not read.
 - `get_puzzle("curvy_copter_plus").build()` raises `ExportMissing` with the reason the search stopped. The Plus
   tests that need a complete export are skipped.
 
-**The batched legality oracle** (`puzzles/curvy/oracle.py`) `[measured: tests/test_curvy_oracle.py]`
+**The batched legality oracle** (`deeprubik/puzzles/curvy/oracle.py`) `[measured: tests/test_curvy_oracle.py]`
 - **Why.** The Plus has too many shapes for a table. A learned shape rung trained by DAVI must resolve all 36
   tokens of every training state, and the memoised resolver takes 0.12 ms a token.
 - **Poses, not placements.** A piece's orientation in its slot can decide whether a turn is blocked (the user,
@@ -261,7 +264,7 @@ instance, are not read.
   placement reached); on the Plus all 500 placements had appeared by depth 4. 14,688 entries of the turn table
   lead to poses never seen, and the oracle raises if a move would go to one. None was met.
 
-**The Plus's home-shape puzzle without a shape graph** (`puzzles/curvy/plus_home.py`)
+**The Plus's home-shape puzzle without a shape graph** (`deeprubik/puzzles/curvy/plus_home.py`)
 `[measured: tests/test_curvy_oracle.py::test_home_puzzle_moves_are_legal_loops_from_cube_shapes]`
 - The loops come from a *ball* of shapes: a breadth-first search to depth d with the oracle, one state per
   shape (the one its tree path reaches). Every edge of the ball outside the tree gives the loop
@@ -279,10 +282,10 @@ instance, are not read.
 - The group's order is 34,760,066,884,850,153,336,362,699,255,734,575,022,903,065,051,136,000,000,000. That is
   exactly the plain Curvy Copter's vertex group times 24!: the triangles move freely on their own. That this is
   the whole vertex group is tested, not proven: going from depth 4 to depth 6 added nothing.
-- It is registered as `curvy_copter_plus_home`. With 48 moves, `scripts/auto.py` needs `--radius 4
-  --propose-radius 4`: a ball of radius 4 holds 1.33 million elements, and radius 6 ran out of 31 GB of RAM.
+- It is registered as `curvy_copter_plus_home`. With 48 moves, `auto` needs `--design
+  4r_4pr`: a ball of radius 4 holds 1.33 million elements, and radius 6 ran out of 31 GB of RAM.
 
-**The simulator's own scrambles as test states** (`puzzles/curvy/scrambles.py`)
+**The simulator's own scrambles as test states** (`deeprubik/puzzles/curvy/scrambles.py`)
 `[measured: tests/test_curvy_oracle.py::test_the_simulators_scrambles_replay_exactly]`
 - The Plus cannot be scrambled by random turns alone. The simulator scrambles it the user's way: 20 half turns,
   6 combos and 6 triangle splits in random orientations, two shape shifts, then 15 free jumbling moves
@@ -294,15 +297,15 @@ instance, are not read.
   - every scramble ends on the simulator's own poses, piece by piece;
   - none ends at the cube shape.
 
-**Training.** The plain Curvy Copter is one command: `python scripts/auto.py --puzzle curvy_copter`. It has
+**Training.** The plain Curvy Copter is one command: `python -m deeprubik auto curvy_copter`. It has
 not been run yet. Its home puzzle has 72 positions and 48 moves: 12 half turns and 36 loops of 5-7 moves.
 
 The Plus is three pieces:
-1. the shape rung, `scripts/train_curvy_shape.py`;
-2. the home ladder, `scripts/auto.py --puzzle curvy_copter_plus_home --radius 4 --propose-radius 4`;
-3. the solver that joins them, `puzzles/curvy/plus_solver.py`.
+1. the shape rung, `train shape curvy_copter_plus`;
+2. the home ladder, `auto curvy_copter_plus_home --design 4r_4pr`;
+3. the solver that joins them, `deeprubik/solvers/home_shape.py`.
 
-`scripts/test_curvy_plus.py` tests the whole solver on the simulator's scrambles. It replays every solution
+`evaluate curvy_copter_plus` tests the whole solver on the simulator's scrambles. It replays every solution
 with the oracle and requires one colour per face at the end.
 
 **The Plus's home ladder** (2026-12-04) `[measured: data/auto/curvy_copter_plus_home/auto_r4_cap64/report.md]`
@@ -393,8 +396,8 @@ tests/test_curvy_plus_solver.py]`
        decision, 2026-12-03). The networks are MLP teachers over the flat shape; the token network distils
        from them.
      - It needs a fast legality oracle, because DAVI expands every state by every token. That oracle is
-       built and checked (section 5, the batched legality oracle). `scripts/train_curvy_shape.py` trains
-       the shape rung with `core/masked_davi.py`.
+       built and checked (section 5, the batched legality oracle). `train shape` trains
+       the shape rung with `deeprubik/sim/blocked_env.py`.
 - **Shape first is not optimal.** An optimal solution can interleave jumbling and permuting. Choosing among
   several shortest shape walks, or a single network over the full state, would shorten solutions.
 - **The meet-in-the-middle radius counts home moves, not move costs.** Otherwise the ball would fill with

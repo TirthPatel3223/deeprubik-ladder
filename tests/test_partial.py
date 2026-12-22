@@ -1,4 +1,4 @@
-"""Puzzles whose moves can be blocked (core/partial.py), checked by brute force on the 8-puzzle."""
+"""Puzzles whose moves can be blocked (deeprubik/sim/partial.py), checked by brute force on the 8-puzzle."""
 from __future__ import annotations
 
 import json
@@ -6,14 +6,14 @@ import json
 import numpy as np
 import pytest
 
-from core.fingerprint import puzzle_fingerprint
-from core.gather_engine import GatherPuzzle
-from core.groupoid import build_shape_graph
-from core.notation import PartialNotation
-from core.partial import BlockerRule, IllegalMove, PartialPuzzle, ShapeGraph
-from core.puzzle_io import PuzzleFileError, load_tables, puzzle_from_arrays, save_tables
-from puzzles.registry import PUZZLES, file_entry
-from puzzles.toy.sliding import SHAPES, STATE_COUNT, build_sliding
+from deeprubik.algebra.groupoid import build_shape_graph
+from deeprubik.algebra.notation import PartialNotation
+from deeprubik.io.tables import PuzzleFileError, load_tables, puzzle_from_arrays, save_tables
+from deeprubik.puzzles.registry import PUZZLES, file_entry
+from deeprubik.puzzles.toy.sliding import SHAPES, STATE_COUNT, build_sliding
+from deeprubik.sim.gather import GatherPuzzle
+from deeprubik.sim.partial import BlockerRule, IllegalMove, PartialPuzzle, ShapeGraph
+from deeprubik.utils.fingerprint import puzzle_fingerprint
 
 
 @pytest.fixture(scope="module")
@@ -198,5 +198,5 @@ def test_existing_fingerprints_are_unchanged() -> None:
                 "tangram_original": "15ddafd486585529", "toy": "aa84ed68b0319a08"}
     for name, fp in expected.items():
         assert puzzle_fingerprint(PUZZLES[name].build()) == fp, name
-    davids, _ = load_tables("puzzles/davids_gear/tables.json")
+    davids, _ = load_tables("deeprubik/puzzles/davids_gear/tables.json")
     assert puzzle_fingerprint(davids) == "c8245925a12eb354"

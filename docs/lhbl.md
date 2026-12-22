@@ -1,6 +1,9 @@
 # Search-based training targets for the rung teachers (LHBL)
 
-Built 2026-12-07. `core/lhbl.py`, `DaviConfig.target_mode`, `scripts/compare_targets.py`.
+> Scripts named here (`scripts/...`) are the ones the measurements were made with. They are in `archive/before_refactor/`;
+> `docs/architecture.md` lists the command that replaces each.
+
+Built 2026-12-07. `deeprubik/pathfinding/limited_horizon.py`, the levers `one`, `lhbl` and `search1` of `updater.davi`.
 
 ## What it does
 
@@ -27,21 +30,20 @@ LHBL / DeepXube addition.
 
 ## How to use it
 
-    # compare the three modes on one rung, on copies (nothing of the teacher is written)
-    python scripts/compare_targets.py --tables puzzles/davids_gear/tables.json \
-        --run data/auto/davids_gear_cube/auto_r7 --rung 2 --minutes 30 --every 10
+    # compare the modes on one rung, beside the ladder's own network
+    python -m deeprubik train rung data/auto/davids_gear_cube/auto_r7 2 --up one --tag one --rounds 30min
+    python -m deeprubik train rung data/auto/davids_gear_cube/auto_r7 2 --up lhbl --tag lhbl --rounds 30min
 
-    # continue a teacher rung with search targets (replaces its network only if it is better at beam 1,024)
-    python scripts/retrain_rung.py --tables puzzles/davids_gear/tables.json \
-        --run data/auto/davids_gear_cube/auto_r7 --rung 2 --target-mode lhbl --stop values
+    # use the result, if it is better on other states
+    python -m deeprubik install rung data/auto/davids_gear_cube/auto_r7 2 data/rungs/davids_gear/auto_r7/lhbl.pt
 
     # a new ladder's rungs
-    python scripts/auto.py --puzzle tangram_extreme --target-mode lhbl
+    python -m deeprubik auto tangram_extreme --up lhbl
 
 The search modes raise values even where solutions get no shorter, so judge them by solution cost, not by
-values/cost. `retrain_rung.py` ignores values/cost when deciding whether to replace a rung trained this way.
+values/cost, as `install rung` does.
 
-`scripts/train_rung.py` takes the same options. A replaced rung changes the ladder's fingerprint, so the teacher's
+A replaced rung changes the ladder's fingerprint, so the teacher's
 50-state test must be run again before a student trains on it.
 
 ## Measured
@@ -95,7 +97,7 @@ Two gaps look like "underestimating" in the generalized network. This feature ad
 1. **Teacher below the real cost.** On David's Gear the teacher values a scramble at about 46 and its own solutions
    are 77 moves on average. Those are upper bounds, so part of the difference is the search's detour. Better rung
    values raise `h_k` and, through it, the later rungs' means in `V_T = h_k + sum of the later means`
-   (`core/ladder_teacher.py`). The means themselves are added when the teacher labels states, not during rung
+   (`deeprubik/whole/ladder_teacher.py`). The means themselves are added when the teacher labels states, not during rung
    training, and that is unchanged.
 2. **Student below its teacher.** On the student's failed searches, its value at its most promising state is far
    below the teacher's value of that state (`data/universal/multi/pilot_384x6_*_rungs.json`):

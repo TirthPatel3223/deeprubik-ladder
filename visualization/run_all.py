@@ -89,12 +89,12 @@ def main() -> None:
 
     print(f"[3/6] Sampling {args.n_states} realistic states per solver stage (rungs 0..4)...")
     stage_states = sample_stage_states(ctx, n_per_stage=args.n_states, seed=args.seed)
-    goal_state = ctx.tp.tq.goal_batch(1)
+    goal_state = ctx.env.goal_batch(1)
 
     print("[4/6] Tracing exact encoder self-attention & value-head pooling (verifying against TokenNet.encode)...")
     t_enc = time.time()
-    enc_by_stage = {k: trace_encode(vonly_net, ctx.tp, stage_states[k], verify=True) for k in range(5)}
-    goal_enc = trace_encode(vonly_net, ctx.tp, goal_state, verify=True)
+    enc_by_stage = {k: trace_encode(vonly_net, ctx.env, stage_states[k], verify=True) for k in range(5)}
+    goal_enc = trace_encode(vonly_net, ctx.env, goal_state, verify=True)
     print(f"      Encoder tracing + fidelity checks passed across all 5 stages + goal in {time.time() - t_enc:.2f}s")
 
     print(f"[5/6] Tracing macro-input cross-attention decoder ({args.dec_states} states/stage, verifying against TokenNet.advantage)...")

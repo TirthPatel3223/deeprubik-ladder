@@ -1,5 +1,8 @@
 # The Tangram Cube Extreme: from the 3D model to a solver
 
+> Scripts named here (`scripts/...`) are the ones the measurements were made with. They are in `archive/before_refactor/`;
+> `docs/architecture.md` lists the command that replaces each.
+
 This note records how the DaYan Tangram Cube Extreme was brought into the pipeline. The Maltese Gear
 Cube's move tables were written by hand. For this puzzle they come from its 3D model, through a compiler
 that works for any puzzle whose moves are always legal. Then come the ladder that solves it, and what
@@ -21,10 +24,10 @@ The puzzle's simulator (the Cube_Modeling project, `src/puzzle/*.ts`) describes 
 piece is a convex cell of the cube cut by planes. Each move turns the pieces whose centroid lies in a
 half-space `n·x > d` by a rotation: 60° about the body diagonal for the corner layers `U` and `D`,
 180° about an edge axis for the flips `F`, `R`, `L`. `tools/export/geometry.gen.ts` there writes the
-pieces, stickers and moves to JSON (`puzzles/tangram/geometry_extreme.json`). It also writes 20 random
+pieces, stickers and moves to JSON (`deeprubik/puzzles/tangram/geometry_extreme.json`). It also writes 20 random
 walks played on the simulator's own engine, with every piece's final orientation.
 
-`core/geometry.py` compiles that file:
+`deeprubik/io/geometry.py` compiles that file:
 
 1. **Positions.** A sticker is a frame in space: its centre and its outward normal. Every move is
    applied to every frame inside its region, until no new frame appears. The result is the set of
@@ -68,8 +71,8 @@ tests/test_geometry.py]`
 
 ## 2. Structure
 
-`core/structure.py` runs unchanged on the compiled tables and finds 14 orbits.
-`puzzles/tangram/ladder.py` names them, and `tests/test_tangram.py` checks each name:
+`deeprubik/algebra/structure.py` runs unchanged on the compiled tables and finds 14 orbits.
+`deeprubik/puzzles/tangram/ladder.py` names them, and `tests/test_tangram.py` checks each name:
 
 | Orbit | Pieces | Positions | Notes |
 |---|---|---|---|
@@ -94,7 +97,7 @@ Facts the ladder rests on, all `[measured: tests/test_tangram.py]`:
   about 4.5× per level. So no rung restores the shape. It comes back as the pieces are placed.
   `[measured: BFS on the occupancy pattern]`
 
-### A correction to `core/discover.py`
+### A correction to `deeprubik/ladder/design.py`
 
 Run on these tables, the rung-order proposal placed the middle trio and the six classes and stopped.
 It treated the turning corners and middle edges as solved because no allowed word of up to 12 moves
@@ -117,7 +120,7 @@ features of each ladder together force every orbit, so solving the rungs solves 
 
 ### All-table baseline (`TABLE_LADDER`)
 
-One exact table per piece class, in the order `core/discover.py` measured: the small triangles have
+One exact table per piece class, in the order `deeprubik/ladder/design.py` measured: the small triangles have
 the cheapest pure macros, so they go last. `[measured: scripts/build_ladder.py --puzzle tangram_extreme
 --ladder table --radius 7 --test 100; built in 215 s]`
 
@@ -139,7 +142,7 @@ The cost grows down the ladder: each rung must keep the earlier ones solved, so 
 
 ### Learned ladder (`LEARNED_LADDER`)
 
-The six classes in two rungs with value networks (`core/davi.py`), so most of the work is done with the
+The six classes in two rungs with value networks (`deeprubik/updaters/value.py`), so most of the work is done with the
 cheap macros.
 
 | # | Rung | Cosets | Heuristic | Macros (steps) |
@@ -154,7 +157,7 @@ in memory as a table, but its feature vector does not fit the 63-bit key that ta
 orbits of 7 values each), so it is learned.
 
 **Training** (`scripts/train_rung.py`, one RTX 5070 Ti; commands in section 4). Each network is the
-fully connected residual network of `core/nnet.py` (1,000 units, 4 residual blocks). Each update
+fully connected residual network of `deeprubik/nnets/resnet_fc.py` (1,000 units, 4 residual blocks). Each update
 draws 200,000 states by random walks of the rung's macros from its goal, and computes their targets
 with the target network over every macro. That takes 30 s of each 34 s update, so most of the training
 time goes into making data.
@@ -201,13 +204,10 @@ npx vitest run --config tools/export/vitest.config.ts       # writes tools/expor
 
 # here
 pytest tests/test_geometry.py tests/test_tangram.py
-python scripts/group_order.py --puzzle tangram_extreme
-python scripts/analyse_puzzle.py --puzzle tangram_extreme --radius 6
-python scripts/build_ladder.py --puzzle tangram_extreme --ladder table --test 100
-python scripts/build_ladder.py --puzzle tangram_extreme --ladder learned --test 0
-python scripts/train_rung.py --puzzle tangram_extreme --rung large --minutes 45 --states 200000 --walk 40
-python scripts/train_rung.py --puzzle tangram_extreme --rung small --minutes 15 --states 200000 --walk 20
-python scripts/solve.py --puzzle tangram_extreme --random 50 --replay-json runs/tangram_solutions.json
+python -m deeprubik analyse tangram_extreme
+python -m deeprubik build tangram_extreme:table --test 100
+python -m deeprubik auto tangram_extreme --ladder learned
+python -m deeprubik solve tangram_extreme --random 50 --replay-json runs/tangram_solutions.json
 
 # in Cube_Modeling: replay those solutions on the 3D model's own engine
 SOLUTIONS=<path>/runs/tangram_solutions.json npx vitest run --config tools/export/vitest.config.ts

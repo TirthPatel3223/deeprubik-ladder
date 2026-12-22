@@ -2,7 +2,7 @@
 on, notation and the puzzle registry.
 
 The full ladders take minutes to build (and the learned one needs trained networks), so they are run
-by scripts/build_ladder.py and scripts/solve.py; the numbers they produced are in docs/tangram.md.
+by the commands build and solve; the numbers they produced are in docs/tangram.md.
 """
 from __future__ import annotations
 
@@ -10,13 +10,14 @@ import numpy as np
 import pytest
 from sympy.combinatorics import Permutation, PermutationGroup
 
-from core.coset_table import build_table_auto
-from core.discover import forced, forced_all, linked_orbits, stabiliser_points
-from core.harvest import WordAlgebra
-from core.quotient import ActionSet, Quotient
-from puzzles.registry import PUZZLES, get_puzzle
-from puzzles.tangram import ladder as tl
-from puzzles.tangram.puzzle import compiled
+from deeprubik.algebra.words import WordAlgebra
+from deeprubik.ladder.coset_table import build_table_auto
+from deeprubik.ladder.design import forced, forced_all, linked_orbits, stabiliser_points
+from deeprubik.ladder.quotient import ActionSet, Quotient
+from deeprubik.puzzles.registry import PUZZLES, get_puzzle
+from deeprubik.puzzles.tangram import ladder as tl
+from deeprubik.puzzles.tangram.puzzle import compiled
+from deeprubik.utils.paths import DATA
 
 
 def _pieces(st, orbit: int) -> list[int]:
@@ -107,7 +108,7 @@ def test_frame_rung_is_a_small_exact_table(tangram) -> None:
 
 def test_tangram_notation_matches_the_simulator() -> None:
     entry = get_puzzle("tangram_extreme")
-    from core.perm_model import build_point_model
+    from deeprubik.algebra.perm_model import build_point_model
 
     notation = entry.notation(WordAlgebra(build_point_model(entry.build())))
     text = "U2' F R U3 D' L"
@@ -149,7 +150,7 @@ def test_maltese_notation_is_unchanged(maltese) -> None:
 
 
 def test_registry_builds_every_puzzle_and_keeps_the_maltese_cache_path() -> None:
-    from core.partial_io import ExportMissing
+    from deeprubik.io.partial import ExportMissing
 
     for name, entry in PUZZLES.items():
         try:
@@ -157,10 +158,10 @@ def test_registry_builds_every_puzzle_and_keeps_the_maltese_cache_path() -> None
         except ExportMissing:
             continue                      # compiled from a 3D-model export that is not on this machine
         ladders = entry.ladders()
-        # "auto": no hand-made ladder, scripts/auto.py designs one
+        # "auto": no hand-made ladder, the command auto designs one
         assert entry.default_ladder == "auto" or entry.default_ladder in ladders, name
         assert puzzle.num_moves == len(puzzle.move_names)
-    assert get_puzzle("maltese").cache_dir("learned", 7).as_posix() == "data/ladders/learned_r7"
-    assert get_puzzle("tangram_extreme").cache_dir("learned", 7).as_posix() == "data/ladders/tangram_extreme/learned_r7"
+    assert get_puzzle("maltese").cache_dir("learned", 7) == DATA / "ladders" / "learned_r7"
+    assert get_puzzle("tangram_extreme").cache_dir("learned", 7) == DATA / "ladders" / "tangram_extreme" / "learned_r7"
     with pytest.raises(KeyError):
         get_puzzle("no such puzzle")

@@ -1,4 +1,4 @@
-// Masked Q* beam search for the Curvy Copter Plus shape stage (port of core/qmasked.py masked_q_beam).
+// Masked Q* beam search for the Curvy Copter Plus shape stage (port of deeprubik/updaters/qv.py masked_q_beam).
 //
 // One network pass per beam state gives V and every token's Q; blocked tokens (oracle.resolve = -1) are skipped.
 // The best width * rerank + width / 4 (state, token) pairs by Q make children; duplicates (an order-free hash of

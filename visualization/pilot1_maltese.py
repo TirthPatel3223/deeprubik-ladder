@@ -32,7 +32,7 @@ SEED = 0
 
 
 def paths() -> None:
-    sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
+    sys.path.insert(0, str(ROOT))
     os.chdir(ROOT)
 
 
@@ -44,7 +44,7 @@ def attention(n_states: int) -> None:
     from visualization.extract import (configure_cpu_threads, load_maltese_cpu, load_token_net_cpu,
                                        sample_stage_states, trace_encode)
     import torch
-    from core.token_net import TokenNet, TokenNetConfig
+    from deeprubik.tokens.net import TokenNet, TokenNetConfig
 
     configure_cpu_threads(4)
     ctx = load_maltese_cpu(verify_reference=True)           # hash-checked against the training representation
@@ -63,7 +63,7 @@ def attention(n_states: int) -> None:
         for k, s in states.items():
             attn = pool = bias_only = 0
             for part in s.split(16):
-                t = trace_encode(net, ctx.tp, part, verify=True)
+                t = trace_encode(net, ctx.env, part, verify=True)
                 attn = attn + t["enc_attn"].sum(0)
                 pool = pool + t["pool_w"].sum(0)
                 if name == "pilot":
@@ -211,49 +211,50 @@ def infer(n_states: int) -> None:
     paths()
     import torch
     from scipy.stats import spearmanr
-    from core.distill import label
-    from core.token_net import TokenNet, TokenNetConfig, TokenValue
-    from distil_multi import TASKS
+    from deeprubik.tokens.distil.catalog import LESSONS
+    from deeprubik.tokens.distil.states import label
+    from deeprubik.tokens.net import TokenNet, TokenNetConfig
+    from deeprubik.tokens.value import TokenValue
 
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     torch.manual_seed(SEED)
     np.random.seed(SEED)
     print(f"building the Maltese ladder and its teacher on {dev} ...", flush=True)
-    task = TASKS["maltese"][1](dev, lambda _m: None)
-    tp, cfg = task.tp, task.cfg
+    task = LESSONS["maltese"].task(dev)
+    env, cfg = task.env, task.cfg
     tvs = {}
     for name, path in (("pilot 1", PILOT), ("specialist", SPECIALIST)):
         saved = torch.load(path, map_location=dev, weights_only=False)
         net = TokenNet(TokenNetConfig(**saved["config"])).to(dev)
         net.load_state_dict(saved["net"])
-        tvs[name] = TokenValue(net.eval(), tp, task.baseline)
+        tvs[name] = TokenValue(net.eval(), env, task.baseline)
 
     def h_only(states):
         v = tvs["pilot 1"].potential(states).clamp(min=0)
-        return torch.where(tp.tq.is_goal(states), torch.zeros_like(v), v)
+        return torch.where(env.is_goal(states), torch.zeros_like(v), v)
 
     values = {"H only (untrained)": h_only, "pilot 1": tvs["pilot 1"].value, "specialist": tvs["specialist"].value}
     result = {}
-    for k in range(tp.K):
+    for k in range(env.K):
         rows, need = [], n_states
         while need > 0:                                     # states of stage k, walked as training walked them
             m = need * 3
-            x = tp.tq.goal_batch(m)
-            if k + 1 < tp.K:
-                x = task.sampler.walk(x, k + 1, torch.full((m,), cfg.mix_walks[k + 1], device=tp.device))
-            x = task.sampler.walk(x, k, torch.randint(1, cfg.depths[k] + 1, (m,), device=tp.device))
-            x = x[tp.phase(x) == k][:need]
+            x = env.goal_batch(m)
+            if k + 1 < env.K:
+                x = task.sampler.walk(x, k + 1, torch.full((m,), cfg.mix_walks[k + 1], device=env.device))
+            x = task.sampler.walk(x, k, torch.randint(1, cfg.depths[k] + 1, (m,), device=env.device))
+            x = x[env.phase(x) == k][:need]
             rows.append(x)
             need -= x.shape[0]
-        states, v_t, q_t = label(tp, task.teacher, torch.cat(rows))[k]
+        states, v_t, q_t = label(env, task.teacher, torch.cat(rows))[k]
         best = q_t.min(1).values
         res = {"actions": int(q_t.shape[1]), "random_regret": float((q_t.mean(1) - best).mean())}
         for name, value in values.items():
             q = []
             for part in states.split(max(1, 4096 // q_t.shape[1])):
-                kids = tp.step_all_phase(part, k)
+                kids = env.children(part, k)
                 v = value(kids.reshape(-1, kids.shape[-1])).reshape(part.shape[0], -1)
-                q.append(tp.costs[k][None, :] + v)
+                q.append(env.phase_costs[k][None, :] + v)
             q = torch.cat(q)
             # greedy choice; moves that tie for the lowest value count equally, as if picked at random among them
             tied = (q <= q.min(1, keepdim=True).values + 1e-4).float()
@@ -262,7 +263,7 @@ def infer(n_states: int) -> None:
                          "rank_corr": float(spearmanr(value(states).cpu().numpy(), v_t.cpu().numpy())[0])}
         res["teacher_std"] = float(v_t.std())
         for name, tv in tvs.items():                        # r: what the network adds to the ladder potential H
-            with torch.no_grad(), tv._autocast():
+            with torch.no_grad(), tv.autocast():
                 res[name]["r_std"] = float(tv.net.encode(*tv.inputs(states))[2].std())
         result[STAGES[k]] = res
         print(f"  {STAGES[k]}: done", flush=True)

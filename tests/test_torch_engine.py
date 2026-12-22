@@ -5,9 +5,9 @@ import numpy as np
 import pytest
 import torch
 
-from core.gather_engine import random_walk_states
-from core.torch_engine import TorchGatherPuzzle
-from puzzles.maltese_gear.puzzle import build_maltese_gear_puzzle
+from deeprubik.puzzles.maltese_gear.puzzle import build_maltese_gear_puzzle
+from deeprubik.sim.gather import random_walk_states
+from deeprubik.sim.torch_gather import TorchGatherPuzzle
 
 DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
 

@@ -1,4 +1,4 @@
-"""The ladder certificate and the legal-state check (core/certify.py), against brute force on the two-face toy puzzle
+"""The ladder certificate and the legal-state check (deeprubik/ladder/certify.py), against brute force on the two-face toy puzzle
 (29,160 visible states, small enough to enumerate)."""
 from __future__ import annotations
 
@@ -7,11 +7,11 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from core.certify import StateCheck, certify_ladder
-from core.ladder import Ladder
-from core.quotient import ActionSet, Quotient
-from core.reach import ReachGroup
-from puzzles.toy.two_face_corners import LADDER
+from deeprubik.ladder.certify import StateCheck, certify_ladder
+from deeprubik.ladder.ladder import Ladder
+from deeprubik.ladder.quotient import ActionSet, Quotient
+from deeprubik.ladder.reach import ReachGroup
+from deeprubik.puzzles.toy.two_face_corners import LADDER
 
 
 def _quiet(_msg: str) -> None:

@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path.cwd()))
-from core.groupoid import _Chain, group_order  # noqa: E402
+from deeprubik.algebra.groupoid import _Chain  # noqa: E402
 
 
 def orbits(perms, n):
@@ -75,7 +75,8 @@ def main(out):
         print(f"{r['id']:22s} {r['family']:10s} {r['rule']:8s} pcs {r['pieces']:4d} stk {r['stickers']:4d} "
               f"mv {r['nMoves']:3d} home {len(r['legalHome']):3d}/{len(r['keepHome']):3d} "
               f"shapes {r['shapes']:6d}{'+' if r['capped'] else ' '} cuboid {r['cuboidShapes']:5d} "
-              f"log10|H| {r['log10']:6.2f}{'' if r['orderExact'] else '>='} rot {r['rotReachable']}/{r['rotSymmetries']} locked {r['lockedLog10']:6.2f}")
+              f"log10|H| {r['log10']:6.2f}{'' if r['orderExact'] else '>='} rot {r['rotReachable']}/{r['rotSymmetries']} "
+              f"locked {r['lockedLog10']:6.2f}")
 
 
 if __name__ == "__main__":

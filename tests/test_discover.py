@@ -7,12 +7,20 @@ import math
 
 import numpy as np
 
-from core.discover import (_assignments, _permanent, forced_all, generator_periods, goal_arrangements,
-                           linked_orbits, orbit_links, propose_ladder)
-from core.ladder import Ladder
-from puzzles.tangram import ladder as tl
-from puzzles.tangram.ladder import O_BOTTOM
-from puzzles.toy.two_face_corners import STATE_COUNT
+from deeprubik.ladder.design import (
+    _assignments,
+    _permanent,
+    forced_all,
+    generator_periods,
+    goal_arrangements,
+    linked_orbits,
+    orbit_links,
+    propose_ladder,
+)
+from deeprubik.ladder.ladder import Ladder
+from deeprubik.puzzles.tangram import ladder as tl
+from deeprubik.puzzles.tangram.ladder import O_BOTTOM
+from deeprubik.puzzles.toy.two_face_corners import STATE_COUNT
 
 
 def _quiet(_msg: str) -> None:
@@ -67,7 +75,7 @@ def test_schreier_words_reach_the_corner_short_macros_miss(tangram_original) -> 
 
 def test_an_orbit_left_unforced_joins_the_first_rung(tangram_original, monkeypatch) -> None:
     """If the completeness check finds an orbit not forced, the proposal is made again with it in the first rung."""
-    import core.discover as discover
+    import deeprubik.ladder.design as discover
 
     _, model, st = tangram_original
     real, calls = discover.forced_all, {"n": 0}

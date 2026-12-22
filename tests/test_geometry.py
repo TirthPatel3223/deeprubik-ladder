@@ -1,4 +1,4 @@
-"""Compiling a 3D model into move tables (core/geometry.py), on the Tangram Cube's exported geometry.
+"""Compiling a 3D model into move tables (deeprubik/io/geometry.py), on the Tangram Cube's exported geometry.
 
 The geometry comes from the Cube_Modeling simulator (tools/export/geometry.gen.ts there). Each export
 carries walks played on that simulator's own engine; compile_geometry replays them on the tables it
@@ -12,8 +12,8 @@ import numpy as np
 import pytest
 from sympy.combinatorics import Permutation, PermutationGroup
 
-from core.geometry import GeometryError, compile_geometry, load_geometry
-from puzzles.tangram.puzzle import EMPTY, GROUP_ORDER, compiled, geometry_file
+from deeprubik.io.geometry import GeometryError, compile_geometry, load_geometry
+from deeprubik.puzzles.tangram.puzzle import EMPTY, GROUP_ORDER, compiled, geometry_file
 
 
 def test_extreme_pieces_stickers_and_positions() -> None:

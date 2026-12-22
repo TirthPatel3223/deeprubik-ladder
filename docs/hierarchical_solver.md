@@ -1,5 +1,8 @@
 # The hierarchical solver: what was built and what was measured
 
+> Scripts named here (`scripts/...`) are the ones the measurements were made with. They are in `archive/before_refactor/`;
+> `docs/architecture.md` lists the command that replaces each.
+
 This note records how the outline in
 `cayley_graphs_twisty_puzzles_and_hierarchical_rl_solvers.md` (the "design note") was turned
 into a working solver for the Maltese Gear Cube, which of its claims were checked against the
@@ -31,12 +34,12 @@ so nothing is lost, and the networks are spent where tables are impossible.
 
 | Design note | Module | What it does |
 |---|---|---|
-| Part I, Cayley and Schreier graphs | `core/perm_model.py`, `core/quotient.py` | Moves as permutations of labelled points; a rung as a quotient puzzle on its feature vector |
-| Part II, DeepCubeA value iteration and batch search | `core/davi.py`, `core/nnet.py`, `core/search.py` | Deep approximate value iteration per rung; residual network; batched beam search |
-| Part III, anatomy of the puzzle | `core/structure.py` | Orbits, pieces, orientation sub-blocks, found from the tables instead of written by hand |
-| Part IV, projections π_i and macro walks (method A) | `core/quotient.py`, `core/harvest.py`, `core/ladder.py` | Feature projections; macros that keep earlier rungs solved; walks from the goal coset |
-| Part V phase 1, candidate projections | `core/structure.py` | Candidate features: full, multiset, shape, type, sub-block, colour masks |
-| Part V phase 2, ordering rules | `core/discover.py` | Generator periods, shortest pure macros, bits per macro length, all measured |
+| Part I, Cayley and Schreier graphs | `deeprubik/algebra/perm_model.py`, `deeprubik/ladder/quotient.py` | Moves as permutations of labelled points; a rung as a quotient puzzle on its feature vector |
+| Part II, DeepCubeA value iteration and batch search | `deeprubik/updaters/value.py`, `deeprubik/nnets/resnet_fc.py`, `deeprubik/pathfinding/beam.py` | Deep approximate value iteration per rung; residual network; batched beam search |
+| Part III, anatomy of the puzzle | `deeprubik/algebra/structure.py` | Orbits, pieces, orientation sub-blocks, found from the tables instead of written by hand |
+| Part IV, projections π_i and macro walks (method A) | `deeprubik/ladder/quotient.py`, `deeprubik/ladder/harvest.py`, `deeprubik/ladder/ladder.py` | Feature projections; macros that keep earlier rungs solved; walks from the goal coset |
+| Part V phase 1, candidate projections | `deeprubik/algebra/structure.py` | Candidate features: full, multiset, shape, type, sub-block, colour masks |
+| Part V phase 2, ordering rules | `deeprubik/ladder/design.py` | Generator periods, shortest pure macros, bits per macro length, all measured |
 
 ### 2.1 Labelled model
 
@@ -96,7 +99,7 @@ tables and small networks possible. The reachable feature vectors are the cosets
 ### 2.4 Macros: the moves of a rung
 
 The moves of rung i must keep rungs 0 … i−1 solved, i.e. lie in the stabiliser H of their goal
-features. Two exact sources (`core/harvest.py`):
+features. Two exact sources (`deeprubik/ladder/harvest.py`):
 
 - **Meet in the middle.** Enumerate the ball of radius R of primitive words. Two elements
   showing the same features differ by an element of H. This finds every element of H of
@@ -129,11 +132,11 @@ actions.
 
 ### 2.5 Tables and networks
 
-- **Table rung** (`core/coset_table.py`): Dijkstra from the goal over the quotient puzzle
+- **Table rung** (`deeprubik/ladder/coset_table.py`): Dijkstra from the goal over the quotient puzzle
   with integer macro costs, on the GPU. 8.4 million cosets × 700 actions takes about a
   minute. The table also stores the first action of a cheapest path, so solving is a table
   walk. The NumPy and torch builders agree exactly (`tests/test_quotient_table.py`).
-- **Learned rung** (`core/davi.py`): described in §5.
+- **Learned rung** (`deeprubik/updaters/value.py`): described in §5.
 
 ---
 
@@ -199,7 +202,7 @@ place is named.
 
 ## 4. The ladder
 
-`puzzles/maltese_gear/ladder.py`, `LEARNED_LADDER`:
+`deeprubik/puzzles/maltese_gear/ladder.py`, `LEARNED_LADDER`:
 
 | # | Rung | Feature | Cosets | Heuristic | Actions (cost in quarter turns) |
 |---|---|---|---|---|---|
@@ -213,7 +216,7 @@ place is named.
 (nested colour masks). It needs no training and is kept as the baseline that shows why the
 networks are needed.
 
-The order follows the design note's rules, measured by `core/discover.py`
+The order follows the design note's rules, measured by `deeprubik/ladder/design.py`
 (`python scripts/analyse_puzzle.py --puzzle maltese`):
 
 - *Period hierarchy.* Generators have period 4 on corners and 8 on everything else, so
@@ -226,7 +229,7 @@ The order follows the design note's rules, measured by `core/discover.py`
 
 ## 5. Coset value iteration
 
-`core/davi.py` follows the training loop of DeepXube `[src]`, which is DeepCubeA's:
+`deeprubik/updaters/value.py` follows the training loop of DeepXube `[src]`, which is DeepCubeA's:
 
 ```
 repeat
@@ -269,7 +272,7 @@ TRAINING_PLACEHOLDER
 
 ### Search
 
-`core/search.py`: batched beam search on the rung's quotient puzzle. One step expands every
+`deeprubik/pathfinding/beam.py`: batched beam search on the rung's quotient puzzle. One step expands every
 beam state under every macro, removes duplicates and states already expanded (64-bit hash),
 scores children by cost so far plus the network's estimate, and keeps the best W. Macro costs
 differ, so the search continues while a beam state could still beat the best solution found.
@@ -300,27 +303,25 @@ EVAL_PLACEHOLDER
   is the DeepXube option aimed at the value saturation seen here. `[not done]`
 - **Design note method B** (primitive excursions that break and re-solve earlier rungs) is
   not implemented. Method A was enough to solve.
-- **Rung ordering** (`core/discover.py`) is greedy and looks one rung ahead. For this puzzle it
+- **Rung ordering** (`deeprubik/ladder/design.py`) is greedy and looks one rung ahead. For this puzzle it
   proposes corners, then gear rotation, gear colour and the ring as three value networks: the order
   above, with one network over the 2^46 rotation states in place of the two rotation tables. Its
   proposals are now built, trained and tested by `scripts/auto.py` (`docs/autonomy.md`); that
   ladder passes the acceptance test at 431.7 quarter turns against 406.1 for this one.
-- **Other puzzles.** Nothing in `core/` is specific to the Maltese cube. A new puzzle needs
+- **Other puzzles.** Nothing outside `deeprubik/puzzles/maltese_gear/` is specific to the Maltese cube. A new puzzle needs
   its move tables as a `GatherPuzzle` and a rung list. The Tangram Cube Extreme is the
-  second: its tables are compiled from its 3D model (`core/geometry.py`), see `docs/tangram.md`.
+  second: its tables are compiled from its 3D model (`deeprubik/io/geometry.py`), see `docs/tangram.md`.
 
 ---
 
 ## 8. Reproducing
 
 ```bash
-pytest                                                       # 42 tests, about a minute
-python scripts/analyse_puzzle.py --puzzle maltese            # structure and measured rung order
-python scripts/build_ladder.py --ladder learned --radius 7   # table rungs
-python scripts/train_rung.py --rung gear_col --minutes 45 --states 200000
-python scripts/train_rung.py --rung ring --minutes 30
-python scripts/solve.py --random 50 --beam 4096
-python scripts/build_ladder.py --ladder table --radius 6     # the all-table baseline (stops at the ring chain)
+pytest
+python -m deeprubik analyse maltese                       # structure and measured rung order
+python -m deeprubik auto maltese --ladder learned         # the hand-written ladder: built, trained and tested
+python -m deeprubik solve maltese --random 50
+python -m deeprubik build maltese:table --radius 6        # the all-table baseline (stops at the ring chain)
 ```
 
 Machine used: RTX 5070 Ti laptop GPU (12 GB), Python 3.11, PyTorch 2.11 nightly.
@@ -334,7 +335,7 @@ Machine used: RTX 5070 Ti laptop GPU (12 GB), Python 3.11, PyTorch 2.11 nightly.
 - Agostinelli, "The DeepXube software package for solving pathfinding problems with learned
   heuristic functions and search" (2026): https://arxiv.org/abs/2603.23873. Code (MIT):
   https://github.com/forestagostinelli/deepxube. The training loop, the target-network rule
-  and the network in `core/davi.py` and `core/nnet.py` follow it.
+  and the network in `deeprubik/updaters/value.py` and `deeprubik/nnets/resnet_fc.py` follow it.
 - Agostinelli et al., "Q* search: heuristic search with deep Q-networks":
   https://arxiv.org/abs/2102.04518 (the option for very large action sets; not used here).
 - Chervov et al., CayleyPy, beam search with learned distances on Cayley graphs:

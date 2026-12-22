@@ -1,5 +1,8 @@
 # Training on the states the network's own search sees (2026-12-08)
 
+> Scripts named here (`scripts/...`) are the ones the measurements were made with. They are in `archive/before_refactor/`;
+> `docs/architecture.md` lists the command that replaces each.
+
 The multi-puzzle student (pilot 2, 16.8 M) labels the teacher's positions well but gets lost in its own searches,
 mostly on David's Gear. This note measures why, and sets out the next step. Everything below is on
 `data/universal/multi/pilot_384x6_qcontrol.pt` (50,483 steps), searched as it is meant to be used: the **fast
@@ -28,7 +31,7 @@ The 8 screen scrambles of David's Gear (seed 1); search cost per scramble.
 - **Without a good shortlist it is not.** V on every child is +40-60% and fails scramble 1. It overrates some of the
   bad children of its own beam's states, and out of 164 x 1,024 children it finds them.
 - **The lost searches come from the shortlist's level per parent.** The Q head scores a child as
-  `c(a) + H(child) + r(parent) + A(parent, a)` (`core/token_net.py`). Every child carries its parent's residual
+  `c(a) + H(child) + r(parent) + A(parent, a)` (`deeprubik/tokens/net.py`). Every child carries its parent's residual
   r(parent) in full, and the beam keeps exactly the parents whose value is most underestimated. With the teacher's
   level per parent the lost searches go (458 -> 81, 419 -> 103).
 - **The rest, about +25%, is the Q head's ranking among siblings.** It is a one-hidden-layer MLP (about 70k
@@ -139,7 +142,7 @@ Not chosen:
   `--student-budget`, `--student-search-seconds`, `--student-per-step`, `--own-buffer`, `--own-pool`, `--own-min`.
   The buffer is saved in `<tag>.resume.pt`.
 - `--q-abs-weight`, and `--screen-search q`: screens run the fast search.
-- `core.distill.frontier_states`.
+- `core.distill.frontier_states` (now `deeprubik/tokens/distil/states.py`).
 - Tests: 5 new in `tests/test_distil_multi.py` (17 pass).
 - A smoke run, paused and resumed, keeps its buffer.
 - A trial at full size peaked at 9.4 of 12.2 GB of GPU memory. One round's searches took 130 s and labelling the

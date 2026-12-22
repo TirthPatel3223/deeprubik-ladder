@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from core.harvest import WordAlgebra
-from core.perm_model import move_orders
+from deeprubik.algebra.perm_model import move_orders
+from deeprubik.algebra.words import WordAlgebra
 
 
 def test_point_model_shape(maltese) -> None:

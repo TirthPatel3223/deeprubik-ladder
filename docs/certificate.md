@@ -1,6 +1,9 @@
 # Coverage certificate and legal-state check
 
-`core/certify.py`, `scripts/certify_ladder.py`, `scripts/solve.py --state`. Added 2026-12-16.
+> Scripts named here (`scripts/...`) are the ones the measurements were made with. They are in `archive/before_refactor/`;
+> `docs/architecture.md` lists the command that replaces each.
+
+`deeprubik/ladder/certify.py`, the commands `certify` and `solve --state`. Added 2026-12-16.
 
 ## The question
 
@@ -44,26 +47,25 @@ The `auto_r4_cap64` gap is the corner twist sum found the hard way on 2026-12-15
 states). In `auto_r4_cap64_local` the counter on rung 1 moved exactly that factor 3 (log10 3 = 0.477) from rung 6 to
 rung 1 (rung 1: 15.511 → 15.989; rung 6: 8.422 → 7.945), where the actions reach it.
 
-    python scripts/certify_ladder.py --puzzle maltese --ladder-file data/auto/maltese/auto_r7/ladder.json
-    python scripts/certify_ladder.py --puzzle skewby_copter_plus_home \
-        --ladder-file data/auto/skewby_copter_plus_home/auto_r4_cap64_local/ladder.json
+    python -m deeprubik certify data/auto/maltese/auto_r7
+    python -m deeprubik certify data/auto/skewby_copter_plus_home/auto_r4_cap64_local
 
 The report goes to `certificate.json` next to the ladder file. A bandaged puzzle's certificate covers its home-shape
-ladder; its shape stage reaches every shape by construction (breadth-first search, core/groupoid.py).
+ladder; its shape stage reaches every shape by construction (breadth-first search, deeprubik/algebra/groupoid.py).
 
 ## Parity
 
 In this pipeline a "parity error" is a rung whose actions reach only some cosets of what it is handed, like
 3x3x3 moves after a 4x4x4 reduction. The certificate reports it as GAP with the number of cosets (2 for a parity,
-3 for a twist sum mod 3) and a witness state. It is fixed by bridge words (core/reach.py), a counter label on an
-earlier rung (core/label.py), or a rung that solves the parity itself (subgroup-chain rungs). Running the certificate
-after `scripts/auto.py` finds such a gap before any training time is spent.
+3 for a twist sum mod 3) and a witness state. It is fixed by bridge words (deeprubik/ladder/reach.py), a counter label on an
+earlier rung (deeprubik/ladder/label.py), or a rung that solves the parity itself (subgroup-chain rungs). Running the certificate
+after `python -m deeprubik auto --design build` finds such a gap before any training time is spent.
 
 ## Legal input states
 
-`StateCheck` (core/certify.py) decides whether a visible state is reachable from the solved one: a backtracking sift
+`StateCheck` (deeprubik/ladder/certify.py) decides whether a visible state is reachable from the solved one: a backtracking sift
 through a stabiliser chain of G, pruned by points the rest of the element cannot move and by colour counts per orbit.
-`scripts/solve.py --state "..."` runs it before solving. Measured: random scrambles of the Maltese and the Skewby are
+`python -m deeprubik solve --state` runs it before solving. Measured: random scrambles of the Maltese and the Skewby are
 confirmed in milliseconds; a single twisted Maltese corner is refuted at once; single Skewby corner twists are legal
 (that puzzle allows any twist sum); every "legal" answer comes with a labelling that is checked to show the state.
 **Limitation:** a state that is illegal only by a parity among look-alike pieces (e.g. two Skewby centres of different

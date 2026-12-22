@@ -1,0 +1,2 @@
+rem 5x5x5 ladder DESIGN ONLY (no build, no training), for the user to review: rule 5 with the 2^64 single-move cap AND a mixing cap of 64 actions (every rung that trained mixes in 7-24; the failed v2 edge rung mixed in ~151). Output: data/corpus/designs/pg_5x5x5_mix64.log/.json.
+python -u scripts/design_ladder.py --geometry data/corpus/pg/pg_5x5x5.json --max-single-move-bits 64 --max-rung-mixing 64 --out data/corpus/designs/pg_5x5x5_mix64

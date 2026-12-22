@@ -1,0 +1,2 @@
+rem Retrain the 5x5x5's edge rung (rung 1, ~2^119 cosets, 24 single moves): target copied every update, walks x1.5, judged at beam 1024; up to 180 min. Replaces the rung's network only if better at beam 1024 (old one kept as .before_retrain.bak). Pause: data/corpus/ladders/pg_5x5x5/rungs/rung00_orbit0_orbit2_orbit1.retrain.pause
+python -u scripts/retrain_rung.py --puzzle pg_5x5x5 --rung 0 --minutes 180

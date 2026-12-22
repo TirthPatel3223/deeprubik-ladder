@@ -1,4 +1,4 @@
-"""One network for the whole puzzle (core/whole.py), checked on the toy puzzle against brute force.
+"""One network for the whole puzzle (deeprubik/whole), checked on the toy puzzle against brute force.
 
 The toy's two rungs (place the corners, then twist them) give a whole state of 12 slots and 29,160 reachable
 states, few enough to compute the exact cost-to-go under the per-rung mask for every one of them."""
@@ -8,12 +8,27 @@ import numpy as np
 import pytest
 import torch
 
-from core.ladder import Ladder
-from core.nnet import evaluate
-from core.whole import TorchBaseline, WholeConfig, WholePuzzle, WholeSolver, WholeValue, phased_beam_search
-from puzzles.toy.two_face_corners import LADDER, STATE_COUNT
+from deeprubik.base.checkpoint import load_checkpoint
+from deeprubik.base.trainer import TrainerConfig
+from deeprubik.factories import search_factory
+from deeprubik.ladder.ladder import Ladder
+from deeprubik.nnets.resnet_fc import ResnetConfig, evaluate
+from deeprubik.pathfinding.beam import beam_search
+from deeprubik.puzzles.toy.two_face_corners import LADDER, STATE_COUNT
+from deeprubik.whole.env import PhasedEnv
+from deeprubik.whole.ladder_teacher import LadderTeacher
+from deeprubik.whole.puzzle import WholePuzzle
+from deeprubik.whole.search import phased_beam_search
+from deeprubik.whole.shaping import Baseline, ShapingConfig
+from deeprubik.whole.solver import WholeSolver
+from deeprubik.whole.sources import PuzzleSource
+from deeprubik.whole.value import WholeConfig, WholeValue
+from deeprubik.whole.walks import PhaseSampler
+from tests.small_nets import make_whole
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+WALKS = dict(depths=(10, 10), mix_walks=(20, 20))
+TINY = dict(res_dim=64, num_blocks=1, **WALKS)
 
 
 def _quiet(_msg: str) -> None:
@@ -75,16 +90,17 @@ def exact(whole):
 class _ExactNet(torch.nn.Module):
     """A 'network' whose output r makes H + r the exact cost-to-go."""
 
-    def __init__(self, value: WholeValue, keys: np.ndarray, J: np.ndarray) -> None:
+    def __init__(self, value, keys: np.ndarray, J: np.ndarray) -> None:
         super().__init__()
         self.value, self.keys, self.J = value, keys, J
 
     def forward(self, states: torch.Tensor) -> torch.Tensor:
-        q = self.value.wp.quotient
+        q = self.value.env.wp.quotient
         pos = np.searchsorted(self.keys, q.pack(states.cpu().numpy()))
         j = torch.as_tensor(self.J[pos], dtype=torch.float32, device=states.device)
-        u = self.value.tw.unsolved(states)
-        return (j - self.value.baseline(u, self.value.tw.phase(unsolved=u)))[:, None]
+        env = self.value.env
+        u = env.unsolved(states)
+        return (j - self.value.values.baseline(u, env.phase(unsolved=u)))[:, None]
 
 
 def test_whole_puzzle_collects_every_rung_and_matches_the_simulator(whole, toy) -> None:
@@ -117,24 +133,20 @@ def test_bellman_targets_with_the_exact_value_are_exact(whole, exact) -> None:
     _, _, wp = whole
     states, keys, J = exact
     for kind in ("none", "gated", "smooth"):
-        cfg = WholeConfig(res_dim=64, num_blocks=1, baseline=kind, rung_costs=(4.0, 12.0), depths=(10, 10),
-                          mix_walks=(20, 20))
-        value = WholeValue(wp, cfg, device=DEVICE, log=_quiet)
+        value, updater = make_whole(wp, DEVICE, baseline=kind, rung_costs=(4.0, 12.0), **TINY)
         rows = np.random.default_rng(1).integers(0, len(states), 3000)
-        t = value.bellman_targets(torch.as_tensor(states[rows], device=value.device), net=_ExactNet(value, keys, J))
+        t = updater.bellman_targets(torch.as_tensor(states[rows], device=value.device), net=_ExactNet(value, keys, J))
         assert np.allclose(t.cpu().numpy(), J[rows]), kind
 
 
 def test_double_backup_with_the_exact_value_is_exact(whole, exact) -> None:
     _, _, wp = whole
     states, keys, J = exact
-    cfg = WholeConfig(res_dim=64, num_blocks=1, baseline="gated", rung_costs=(4.0, 12.0), depths=(10, 10),
-                      mix_walks=(20, 20), double=True)
-    value = WholeValue(wp, cfg, device=DEVICE, log=_quiet)
-    value.net = value.target = _ExactNet(value, keys, J)        # online chooses, target values: both exact
-    value.target_is_zero = False
+    value, updater = make_whole(wp, DEVICE, baseline="gated", rung_costs=(4.0, 12.0), double=True, **TINY)
+    value.state.net = value.state.target = _ExactNet(value, keys, J)        # online chooses, target values: both exact
+    value.state.target_is_zero = False
     rows = np.random.default_rng(5).integers(0, len(states), 3000)
-    t = value.bellman_targets(torch.as_tensor(states[rows], device=value.device))
+    t = updater.training_targets(torch.as_tensor(states[rows], device=value.device))
     assert np.allclose(t.cpu().numpy(), J[rows])
 
 
@@ -142,14 +154,13 @@ def test_double_backup_with_the_exact_value_is_exact(whole, exact) -> None:
 def test_twin_targets_with_the_exact_value_are_exact(whole, exact, cross_weight) -> None:
     _, _, wp = whole
     states, keys, J = exact
-    cfg = WholeConfig(res_dim=64, num_blocks=1, baseline="gated", rung_costs=(4.0, 12.0), depths=(10, 10),
-                      mix_walks=(20, 20), twin=True, cross_weight=cross_weight)
-    value = WholeValue(wp, cfg, device=DEVICE, log=_quiet)
-    value.target.a = _ExactNet(value, keys, J)                 # each half chosen by one, valued by the other
-    value.target.b = _ExactNet(value, keys, J)
-    value.target_is_zero = False
+    value, updater = make_whole(wp, DEVICE, baseline="gated", rung_costs=(4.0, 12.0), twin=True, cross_weight=cross_weight,
+                                **TINY)
+    value.state.target.a = _ExactNet(value, keys, J)           # each half chosen by one, valued by the other
+    value.state.target.b = _ExactNet(value, keys, J)
+    value.state.target_is_zero = False
     rows = np.random.default_rng(6).integers(0, len(states), 3001)
-    t = value.training_targets(torch.as_tensor(states[rows], device=value.device))
+    t = updater.training_targets(torch.as_tensor(states[rows], device=value.device))
     assert np.allclose(t.cpu().numpy(), J[rows])
 
 
@@ -157,22 +168,22 @@ def test_twin_targets_with_the_exact_value_are_exact(whole, exact, cross_weight)
 @pytest.mark.parametrize("twin", [False, True])
 def test_fused_inference_copy_matches_the_network_and_follows_it(whole, twin) -> None:
     _, _, wp = whole
-    cfg = WholeConfig(res_dim=128, num_blocks=2, baseline="gated", rung_costs=(4.0, 12.0), depths=(10, 10),
-                      mix_walks=(20, 20), batch_size=512, states_per_update=4096, itrs_per_update=20, force_sync=1,
-                      twin=twin, twin_search="mean")
-    value = WholeValue(wp, cfg, device="cuda", log=_quiet)
-    value.train(max_updates=3)                        # weights and batch-norm statistics away from their start
-    states = value.sample(5000)
-    for net in (value.net, value.target):
+    value, _updater = make_whole(wp, "cuda", res_dim=128, num_blocks=2, baseline="gated", rung_costs=(4.0, 12.0), **WALKS,
+                                 batch_size=512, states_per_update=4096, itrs_per_update=20, force_sync=1, twin=twin,
+                                 twin_search="mean")
+    copy_of = value.values.inference_copy
+    value.train(3, log=_quiet)                        # weights and batch-norm statistics away from their start
+    states = value.sampler.sample(5000)
+    for net in (value.net, value.state.target):
         ref = evaluate(net, states, amp=True).reshape(-1)
-        fast = value._fast(net)
+        fast = copy_of(net)
         assert fast is not None and fast is not net
         out = evaluate(fast, states, amp=True).reshape(-1)
-        assert float((out - ref).abs().max()) <= 0.02 * (float(ref.abs().max()) + value.scale)
-    online, target = value._fast(value.net), value._fast(value.target)
-    assert value._fast(value.net) is online           # cached while the networks are unchanged
-    value.train(max_updates=1)                        # one more update, and a refresh (force_sync=1)
-    assert value._fast(value.net) is not online and value._fast(value.target) is not target
+        assert float((out - ref).abs().max()) <= 0.02 * (float(ref.abs().max()) + value.env.scale)
+    online, target = copy_of(value.net), copy_of(value.state.target)
+    assert copy_of(value.net) is online           # cached while the networks are unchanged
+    value.train(1, log=_quiet)                        # one more update, and a refresh (force_sync=1)
+    assert copy_of(value.net) is not online and copy_of(value.state.target) is not target
 
 
 def test_looser_masks_allow_more_and_never_cost_more(toy_ladder, exact) -> None:
@@ -195,10 +206,9 @@ def test_looser_masks_allow_more_and_never_cost_more(toy_ladder, exact) -> None:
         assert np.array_equal(k2, keys)
         by_mask[mask] = J
         # exact values are a fixed point of the training targets under this mask too
-        value = WholeValue(wp, WholeConfig(res_dim=64, num_blocks=1, depths=(10, 10), mix_walks=(20, 20)),
-                           device=DEVICE, log=_quiet)
+        value, updater = make_whole(wp, DEVICE, **TINY)
         rows = np.random.default_rng(4).integers(0, len(s2), 2000)
-        t = value.bellman_targets(torch.as_tensor(s2[rows], device=value.device), net=_ExactNet(value, k2, J))
+        t = updater.bellman_targets(torch.as_tensor(s2[rows], device=value.device), net=_ExactNet(value, k2, J))
         assert np.allclose(t.cpu().numpy(), J[rows]), mask
     assert (by_mask["progress"] <= by_mask["rung"]).all() and (by_mask["none"] <= by_mask["progress"]).all()
     assert by_mask["none"].mean() < by_mask["rung"].mean()
@@ -206,29 +216,27 @@ def test_looser_masks_allow_more_and_never_cost_more(toy_ladder, exact) -> None:
 
 def test_excursions_only_with_a_looser_mask(toy_ladder) -> None:
     _, ladder = toy_ladder
-    cfg = dict(res_dim=64, num_blocks=1, depths=(10, 10), mix_walks=(20, 20), excursion_share=1.0, excursion_max=2)
-    tight = WholeValue(WholePuzzle(ladder, mask="rung"), WholeConfig(**cfg), device=DEVICE, log=_quiet)
-    loose = WholeValue(WholePuzzle(ladder, mask="none"), WholeConfig(**cfg), device=DEVICE, log=_quiet)
-    one = torch.ones(500, dtype=torch.long, device=tight.device)
-    x = tight._walk(tight.tw.tq.goal_batch(500), 1, one)                 # one action from the goal: phase 1
-    assert torch.equal(tight._excursions(x.clone()), x)
-    assert not torch.equal(loose._excursions(x.clone()), x)
+    some = dict(excursion_share=1.0, excursion_max=2, **TINY)
+    tight, _ = make_whole(WholePuzzle(ladder, mask="rung"), DEVICE, **some)
+    loose, _ = make_whole(WholePuzzle(ladder, mask="none"), DEVICE, **some)
+    x = tight.sampler.walk(tight.env.goal_batch(500), 1, 1)              # one action from the goal: phase 1
+    assert torch.equal(tight.sampler.excursions(x.clone()), x)
+    assert not torch.equal(loose.sampler.excursions(x.clone()), x)
 
 
 def test_baseline_is_zero_at_the_goal_and_gated_counts_only_the_current_rung(whole) -> None:
     _, _, wp = whole
-    cfg = WholeConfig(res_dim=64, num_blocks=1, depths=(10, 10), mix_walks=(20, 20))
-    value = WholeValue(wp, cfg, device=DEVICE, log=_quiet)
-    tw = value.tw
-    goal = tw.tq.goal_batch(1)
+    value, _updater = make_whole(wp, DEVICE, **TINY)
+    env = value.env
+    goal = env.goal_batch(1)
     for kind in ("pieces", "gated", "smooth"):
-        base = TorchBaseline(kind, (4.0, 12.0), tw, mixed_unsolved=(0.8, 0.6))
-        u = tw.unsolved(goal)
-        assert float(base(u, tw.phase(unsolved=u))[0]) == 0.0
-    gated = TorchBaseline("gated", (4.0, 12.0), tw)
-    states = value.sample(2000)
-    u = tw.unsolved(states)
-    ph = tw.phase(unsolved=u)
+        base = Baseline(ShapingConfig(kind, (4.0, 12.0), mixed_unsolved=(0.8, 0.6)), env)
+        u = env.unsolved(goal)
+        assert float(base(u, env.phase(unsolved=u))[0]) == 0.0
+    gated = Baseline(ShapingConfig("gated", (4.0, 12.0)), env)
+    states = value.sampler.sample(2000)
+    u = env.unsolved(states)
+    ph = env.phase(unsolved=u)
     h = gated(u, ph)
     p0, p1 = wp.phases
     expect = torch.where(ph == 0, 4.0 / p0.n_slots * u[:, 0] + 12.0,
@@ -239,49 +247,46 @@ def test_baseline_is_zero_at_the_goal_and_gated_counts_only_the_current_rung(who
 def test_smooth_baseline_is_continuous_on_average_at_the_rung_boundary(whole) -> None:
     _, _, wp = whole
     costs = (4.0, 12.0)
-    cfg = WholeConfig(res_dim=64, num_blocks=1, baseline="smooth", rung_costs=costs, depths=(10, 10),
-                      mix_walks=(20, 20))
-    value = WholeValue(wp, cfg, device=DEVICE, log=_quiet)
-    f = value.cfg.mixed_unsolved
+    value, _updater = make_whole(wp, DEVICE, baseline="smooth", rung_costs=costs, **TINY)
+    f = value.up_cfg.mixed_unsolved
     assert len(f) == 2 and all(0.0 < x <= 1.0 for x in f)
-    tw = value.tw
+    env = value.env
     n = 20000
     # rung 0 just finished, rung 1 mixed: the states phase 0 ends in
-    start = value._walk(tw.tq.goal_batch(n), 1, torch.full((n,), 40, dtype=torch.long, device=value.device))
-    u = tw.unsolved(start)
-    ph = tw.phase(unsolved=u)
+    start = value.sampler.walk(env.goal_batch(n), 1, 40)
+    u = env.unsolved(start)
+    ph = env.phase(unsolved=u)
     assert bool((ph == 1).float().mean() > 0.95)
     rows = ph == 1
-    smooth = float(value.baseline(u, ph)[rows].mean())
-    gated = float(TorchBaseline("gated", costs, tw)(u, ph)[rows].mean())
+    smooth = float(value.values.baseline(u, ph)[rows].mean())
+    gated = float(Baseline(ShapingConfig("gated", costs), env)(u, ph)[rows].mean())
     # the limit of phase 0's potential as rung 0 is finished is the tail: rung 1's mean cost
     assert abs(smooth - costs[1]) < 0.1 * costs[1]
     assert abs(gated - f[1] * costs[1]) < 0.1 * costs[1]
 
 
 def test_phased_search_with_the_exact_value_is_optimal(whole, exact) -> None:
-    """With the exact cost-to-go, the beam ranked by f (phase_first=False) and the default beam (an eighth reserved for
-    the most advanced phase) find optimal paths; strict phase order (phase_first=True, the ladder solver's order)
+    """With the exact cost-to-go, the beam ranked by f (ahead=0) and the default beam (an eighth reserved for
+    the most advanced phase) find optimal paths; strict phase order (ahead=1, the ladder solver's order)
     always solves but is not optimal (measured: 8 of 30 states). Every path respects the rung mask."""
     _, _, wp = whole
     states, keys, J = exact
-    cfg = WholeConfig(res_dim=64, num_blocks=1, depths=(10, 10), mix_walks=(20, 20))
-    value = WholeValue(wp, cfg, device=DEVICE, log=_quiet)
+    value, _updater = make_whole(wp, DEVICE, **TINY)
     net = _ExactNet(value, keys, J)
 
     def exact_value(x: torch.Tensor) -> torch.Tensor:
-        return value._values(x, net)
+        return value.values(x, net)
 
     q = wp.quotient
-    optimal = {False: 0, 0.125: 0, True: 0}
+    optimal = {0.0: 0, 0.125: 0, 1.0: 0}
     rows = np.random.default_rng(2).integers(0, len(states), 30)
     for i, row in enumerate(rows):
         for variant in optimal:
             # every other search builds its next beam from many small chunks (the pool path of a very wide beam)
-            found = phased_beam_search(value.tw, exact_value, torch.as_tensor(states[row]), width=64, weight=1.0,
-                                       expand_children=(1 << 21) if i % 2 else 25, phase_first=variant)
+            found = phased_beam_search(value.env, exact_value, torch.as_tensor(states[row]), width=64, weight=1.0,
+                                       expand_children=(1 << 21) if i % 2 else 25, ahead=variant)
             assert found is not None
-            acts, cost = found
+            acts, cost = found.moves, found.cost
             assert q.is_goal(q.apply_word(states[row], acts)[None])[0]
             assert cost >= J[row] - 1e-6
             optimal[variant] += bool(cost <= J[row] + 1e-6)
@@ -291,8 +296,8 @@ def test_phased_search_with_the_exact_value_is_optimal(whole, exact) -> None:
                 k = int(wp.phase_of(cur)[0])
                 assert a in set(wp.phases[k].actions.tolist())
                 cur = q.step(cur[None], a)[0]
-    assert optimal[False] == len(rows) and optimal[0.125] == len(rows)
-    assert optimal[True] < len(rows)
+    assert optimal[0.0] == len(rows) and optimal[0.125] == len(rows)
+    assert optimal[1.0] < len(rows)
 
 
 def test_off_rung_penalty_costs_and_a_large_one_is_the_rung_mask(whole, exact) -> None:
@@ -302,21 +307,20 @@ def test_off_rung_penalty_costs_and_a_large_one_is_the_rung_mask(whole, exact) -
     _, ladder, wp = whole
     states, keys, J = exact
     pen = WholePuzzle(ladder, mask="none", penalty=1000.0)
-    cfg = WholeConfig(res_dim=64, num_blocks=1, depths=(10, 10), mix_walks=(20, 20))
-    value = WholeValue(pen, cfg, device=DEVICE, log=_quiet)
-    base = value.tw.tq.costs.float()
+    value, _updater = make_whole(pen, DEVICE, **TINY)
+    base = value.env.costs.float()
     for k, p in enumerate(pen.phases):
         own = np.isin(p.actions, wp.phases[k].actions)
         assert len(p.actions) == len(pen.actions)                       # every action allowed
         want = base[torch.as_tensor(p.actions, device=base.device)] + 1000.0 * torch.as_tensor(~own, device=base.device)
-        torch.testing.assert_close(value.tw.costs[k].float(), want)
+        torch.testing.assert_close(value.env.phase_costs[k].float(), want)
     net = _ExactNet(value, keys, J)
     q = wp.quotient
     for row in np.random.default_rng(9).integers(0, len(states), 15):
-        found = phased_beam_search(value.tw, lambda x: value._values(x, net), torch.as_tensor(states[row]),
+        found = phased_beam_search(value.env, lambda x: value.values(x, net), torch.as_tensor(states[row]),
                                    width=64, weight=1.0)
         assert found is not None
-        acts, cost = found
+        acts, cost = found.moves, found.cost
         assert q.is_goal(q.apply_word(states[row], acts)[None])[0]
         assert cost == pytest.approx(J[row])
         cur = states[row]
@@ -328,18 +332,17 @@ def test_off_rung_penalty_costs_and_a_large_one_is_the_rung_mask(whole, exact) -
 def test_search_with_a_children_budget_respects_it_and_still_solves(whole, exact) -> None:
     _, _, wp = whole
     states, keys, J = exact
-    cfg = WholeConfig(res_dim=64, num_blocks=1, depths=(10, 10), mix_walks=(20, 20))
-    value = WholeValue(wp, cfg, device=DEVICE, log=_quiet)
+    value, _updater = make_whole(wp, DEVICE, **TINY)
     net = _ExactNet(value, keys, J)
     n_kids = [len(p.actions) for p in wp.phases]
     width, budget = 64, min(n_kids) + 0.5 * (max(n_kids) - min(n_kids))     # cuts the beam in the bigger phase
     q = wp.quotient
     for row in np.random.default_rng(7).integers(0, len(states), 20):
         stats: dict = {}
-        found = phased_beam_search(value.tw, lambda x: value._values(x, net), torch.as_tensor(states[row]),
+        found = phased_beam_search(value.env, lambda x: value.values(x, net), torch.as_tensor(states[row]),
                                    width=width, weight=1.0, budget=budget, stats=stats)
         assert found is not None
-        acts, cost = found
+        acts, cost = found.moves, found.cost
         assert q.is_goal(q.apply_word(states[row], acts)[None])[0] and cost >= J[row] - 1e-6
         assert all(made <= width * budget for _s, _lo, _hi, made, _t in stats["per_step"])
 
@@ -349,16 +352,15 @@ def test_search_with_rung_keys_still_solves_within_the_mask(whole, exact) -> Non
     by actions of each state's own phase. It may lose optimality (later rungs' costs differ), never validity."""
     _, _, wp = whole
     states, keys, J = exact
-    cfg = WholeConfig(res_dim=64, num_blocks=1, depths=(10, 10), mix_walks=(20, 20))
-    value = WholeValue(wp, cfg, device=DEVICE, log=_quiet)
+    value, _updater = make_whole(wp, DEVICE, **TINY)
     net = _ExactNet(value, keys, J)
     q = wp.quotient
     excess = []
     for row in np.random.default_rng(5).integers(0, len(states), 30):
-        found = phased_beam_search(value.tw, lambda x: value._values(x, net), torch.as_tensor(states[row]),
+        found = phased_beam_search(value.env, lambda x: value.values(x, net), torch.as_tensor(states[row]),
                                    width=64, weight=1.0, rung_keys=True)
         assert found is not None
-        acts, cost = found
+        acts, cost = found.moves, found.cost
         assert q.is_goal(q.apply_word(states[row], acts)[None])[0] and cost >= J[row] - 1e-6
         excess.append((cost, J[row]))
         cur = states[row]
@@ -375,11 +377,11 @@ def test_search_with_rung_keys_still_solves_within_the_mask(whole, exact) -> Non
 def test_trained_network_solves_scrambles_of_the_real_puzzle(whole, exact, kind, twin, tau) -> None:
     puzzle, ladder, wp = whole
     states, keys, J = exact
-    cfg = WholeConfig(res_dim=256, num_blocks=2, batch_size=1024, states_per_update=20_000, itrs_per_update=40,
-                      force_sync=1, baseline=kind, rung_costs=(4.0, 12.0), twin=twin, target_tau=tau)
-    value = WholeValue(wp, cfg, device=DEVICE, log=_quiet)
-    value.train(max_updates=60)
-    solver = WholeSolver(ladder, value)
+    value, _updater = make_whole(wp, DEVICE, res_dim=256, num_blocks=2, batch_size=1024, states_per_update=20_000,
+                                 itrs_per_update=40, force_sync=1, baseline=kind, rung_costs=(4.0, 12.0), twin=twin,
+                                 target_tau=tau)
+    value.train(60, log=_quiet)
+    solver = WholeSolver(PuzzleSource("toy", "test", puzzle, ladder), value)
     rng = np.random.default_rng(3)
     excess = []
     for _ in range(20):
@@ -391,3 +393,68 @@ def test_trained_network_solves_scrambles_of_the_real_puzzle(whole, exact, kind,
         excess.append(sum(per_phase) - j)
     assert min(excess) >= 0
     assert np.mean(excess) < 1.0
+
+
+def test_a_network_learns_the_whole_puzzle_from_its_ladder(toy_ladder) -> None:
+    """The labels of a teacher (the ladder's tables) instead of the network's own: it solves, and its file says so."""
+    puzzle, ladder = toy_ladder
+    value, _updater = _taught(ladder)
+    value.train(25, log=_quiet)
+    solver = WholeSolver(PuzzleSource("toy", "test", puzzle, ladder), value)
+    rng = np.random.default_rng(6)
+    for _ in range(10):
+        state = puzzle.apply_word(puzzle.goal, rng.integers(0, puzzle.num_moves, 300).tolist())
+        word, _per_phase = solver.solve(state, beam=256)
+        assert np.array_equal(puzzle.apply_word(state, list(word)), puzzle.goal)
+
+
+def _taught(ladder: Ladder):
+    env = PhasedEnv(WholePuzzle(ladder), DEVICE)
+    up = WholeConfig(states_per_update=20_000, labels="teacher", kids=2, baseline="smooth")
+    teacher = LadderTeacher(ladder, env, PhaseSampler(env, up).prepare(), n_mixed=4096)
+    up.rung_costs = tuple(teacher.mixed)
+    value = WholeValue(env, ResnetConfig(res_dim=256, num_blocks=2), up,
+                       TrainerConfig(batch_size=1024, itrs_per_update=40, test_every=0), teacher=teacher)
+    return value, teacher
+
+
+def test_a_checkpoint_keeps_the_network_its_settings_and_its_search(whole, tmp_path) -> None:
+    _, _, wp = whole
+    value, _updater = make_whole(wp, DEVICE, baseline="gated", rung_costs=(4.0, 12.0), batch_size=64, states_per_update=500,
+                                 itrs_per_update=3, twin=True, **TINY)
+    value.search = search_factory.build("beam_phased.128B_0.5W_rk")
+    value.train(2, checkpoint=tmp_path / "whole.pt", log=_quiet)
+    back = WholeValue.from_checkpoint(PhasedEnv(wp, DEVICE), tmp_path / "whole.pt")
+    x = value.sampler.sample(300)
+    torch.testing.assert_close(back.value(x), value.value(x))
+    assert (back.up_cfg, back.tr_cfg, back.search.cfg) == (value.up_cfg, value.tr_cfg, value.search.cfg)
+    WholeValue.from_checkpoint(PhasedEnv(WholePuzzle(whole[1], mask="none"), DEVICE), tmp_path / "whole.pt")     # may go on
+    data = {**load_checkpoint(tmp_path / "whole.pt"), "fingerprint": "another ladder's"}
+    with pytest.raises(ValueError, match="other actions or phases"):
+        WholeValue.from_data(PhasedEnv(wp, DEVICE), data)
+
+
+@pytest.mark.parametrize("mask", ["rung", "progress"])
+def test_the_whole_puzzle_is_an_environment_like_any_other(toy_ladder, mask) -> None:
+    """``expand`` and ``random_moves`` give exactly what the phases allow, so any search or target can run on it."""
+    _, ladder = toy_ladder
+    value, _updater = make_whole(WholePuzzle(ladder, mask=mask), DEVICE, **TINY)
+    env = value.env
+    states = value.sampler.sample(200)
+    states = states[~env.is_goal(states)]
+    made = env.expand(states)
+    phase = env.phase(states)
+    for row in range(0, states.shape[0], 17):
+        mine = made.parents() == row
+        k = int(phase[row])
+        want = env.children(states[row][None], k)[0]
+        assert torch.equal(made.actions[mine], env.phase_actions[k]) and torch.equal(made.states[mine], want)
+    moves = env.random_moves(states, torch.full((states.shape[0],), -1, dtype=torch.long, device=env.device))
+    for k, allowed in enumerate(env.phase_actions):
+        assert torch.isin(moves[phase == k], allowed).all()
+    found = beam_search(env, value.value, states[0], width=64, max_steps=60, weight=0.3)
+    if found is not None:
+        x = states[0][None]
+        for a in found.moves:
+            x = env.step(x, torch.tensor([a], device=env.device))
+        assert bool(env.is_goal(x)[0])

@@ -1,10 +1,10 @@
-"""The Maltese Gear Cube's tables placed on its 3D model (puzzles/maltese_gear/geometry.py)."""
+"""The Maltese Gear Cube's tables placed on its 3D model (deeprubik/puzzles/maltese_gear/geometry.py)."""
 from __future__ import annotations
 
 import numpy as np
 
-from puzzles.maltese_gear import geometry as G
-from puzzles.maltese_gear import tables as md
+from deeprubik.puzzles.maltese_gear import geometry as G
+from deeprubik.puzzles.maltese_gear import tables as md
 
 
 def test_every_move_of_the_tables_is_the_3d_models_turn() -> None:
@@ -30,8 +30,8 @@ def test_faces_gears_and_the_pegged_corner() -> None:
         assert faces[int(goal[G.N_FACE + j])] == sl.gear_face[G.gear_slot(j)]
     dbr = [cells[sigma[i]][1] for i in md.CORNERS[0]]
     assert set(dbr) == {G._find(sl.corner_dir, np.array([1.0, -1.0, -1.0]))}
-    for i, (_kind, c, _f) in enumerate(cells[sigma[x]] for x in range(G.N_FACE) if cells[sigma[x]][0] == "corner"):
-        assert _kind == "corner"
+    for kind, _c, _f in (cells[sigma[x]] for x in range(G.N_FACE) if cells[sigma[x]][0] == "corner"):
+        assert kind == "corner"
 
 
 def test_a_gear_value_counts_quarter_turns_from_flush() -> None:

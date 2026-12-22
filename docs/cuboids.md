@@ -8,7 +8,7 @@ training set and which are kept out as tests. Nothing has been trained, exported
 ## 1. How it was measured
 
 `tools/cuboid_measure/measure.test.ts` runs every catalog model through `CuboidState` (read-only; Cube_Modeling is
-not changed). `tools/cuboid_measure/analyse.py` computes group orders with `core.groupoid`. Results:
+not changed). `tools/cuboid_measure/analyse.py` computes group orders with `deeprubik.algebra.groupoid`. Results:
 `data/cuboids/measure_2026-12-04.json`. The whole run takes about two minutes.
 
 - **Shapes.** Under all four of the engine's rules, a move's legality depends only on which boxes are occupied,

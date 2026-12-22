@@ -1,17 +1,18 @@
-"""Search-based targets (core/lhbl.py), checked on a rung whose true distances are known."""
+"""Search-based targets (deeprubik/pathfinding/limited_horizon.py), checked on a rung whose true distances are known."""
 from __future__ import annotations
 
 import heapq
-from dataclasses import asdict
 
 import numpy as np
 import pytest
 import torch
 
-from core.coset_table import build_table
-from core.davi import DaviConfig, RungValue
-from core.lhbl import limited_horizon_search
-from core.quotient import ActionSet, Quotient, TorchQuotient
+from deeprubik.heuristics import RungValue, load_heuristic
+from deeprubik.ladder.coset_table import build_table
+from deeprubik.ladder.quotient import ActionSet, Quotient
+from deeprubik.ladder.rung_env import RungEnv
+from deeprubik.pathfinding.limited_horizon import limited_horizon_search
+from tests.small_nets import make_value
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 
@@ -20,7 +21,7 @@ DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 def rung(toy):
     _, model, st = toy
     q = Quotient([st.feature(0, "full")], ActionSet.primitives(model))
-    return q, TorchQuotient(q, DEVICE), build_table(q)
+    return q, RungEnv(q, DEVICE), build_table(q)
 
 
 def distances(rung, states: torch.Tensor) -> torch.Tensor:
@@ -150,7 +151,7 @@ def test_the_backup_raises_low_values_further_than_one_step(rung, weight) -> Non
 def test_a_search_ends_at_the_goal(toy) -> None:
     _, model, st = toy
     q = Quotient([st.feature(0, "full")], ActionSet.from_words(model, [(0,), model.invert_word((0,))]))
-    tq = TorchQuotient(q, DEVICE)                                   # one face only: four states
+    tq = RungEnv(q, DEVICE)                                   # one face only: four states
     starts = tq.goal_batch(2)
     starts[1] = tq.step_one(tq.step_one(starts[1:], 0), 0)[0]       # two quarter turns from the goal
     nodes = limited_horizon_search(tq, lambda s: torch.zeros(s.shape[0], device=s.device), starts, expansions=10,
@@ -161,44 +162,42 @@ def test_a_search_ends_at_the_goal(toy) -> None:
     assert not bool(tq.is_goal(nodes.states[1][nodes.valid[1]]).any())
 
 
-def small_config(**over) -> DaviConfig:
-    base = dict(res_dim=64, num_blocks=1, batch_size=512, states_per_update=4000, itrs_per_update=10, walk_max=20,
-                force_sync=1, test_states=20, search_expansions=20)
-    return DaviConfig(**{**base, **over})
+SMALL = dict(res_dim=64, num_blocks=1, batch_size=512, states_per_update=4000, itrs_per_update=10, walk_max=20, force_sync=1,
+             test_states=20, search_expansions=20)
 
 
 @pytest.mark.parametrize("mode", ["lhbl", "search_one_step"])
 def test_training_on_search_targets(rung, mode, tmp_path) -> None:
-    q, _, _ = rung
-    value = RungValue(q, small_config(target_mode=mode), device=DEVICE)
-    assert value.reversible
-    value.train(max_updates=3, log=lambda _m: None)
+    q, env, _ = rung
+    value = make_value(q, DEVICE, **{**SMALL, "target_mode": mode})
+    assert value.env.reversible
+    value.train(3, log=lambda _m: None)
     assert all("search_lift" in row for row in value.history)
     value.save(tmp_path / "rung.pt")
-    assert RungValue.from_checkpoint(q, tmp_path / "rung.pt", device=DEVICE).cfg.target_mode == mode
+    assert RungValue.from_checkpoint(env, tmp_path / "rung.pt").up_cfg.target_mode == mode
 
 
 def test_search_examples_come_from_searches_and_walks(rung) -> None:
     q, _, _ = rung
-    value = RungValue(q, small_config(target_mode="lhbl", search_share=0.5, states_per_update=2000), device=DEVICE)
-    states, y, stats = value.search_examples(2000)
+    value = make_value(q, DEVICE, **{**SMALL, "target_mode": "lhbl", "search_share": 0.5, "states_per_update": 2000})
+    data = value.updater.new_data(0, 0.0)
+    states, y = data.batches.main
     assert states.shape[0] == y.shape[0] == 2000                    # 1000 from searches, 1000 walk states
     d = distances(rung, states)
     assert bool((y[d == 0] == 0).all()) and bool((y[d > 0] > 0).all())
-    assert set(stats) == {"search_lift", "search_raised"}
+    assert set(data.stats) == {"search_lift", "search_raised"}
 
 
-def test_a_checkpoint_from_before_the_search_loads_as_one_step(rung, tmp_path) -> None:
-    q, _, _ = rung
-    value = RungValue(q, small_config(), device=DEVICE)
-    value.save(tmp_path / "old.pt")
+def test_a_checkpoint_from_before_the_refactor_loads(rung, tmp_path) -> None:
+    """Those files have no kind, and only the settings that existed when they were written."""
+    q, env, _ = rung
+    value = make_value(q, DEVICE, **SMALL)
+    value.train(1, log=lambda _m: None, checkpoint=tmp_path / "old.pt")
     data = torch.load(tmp_path / "old.pt", weights_only=False)
-    data["cfg"] = {k: v for k, v in asdict(value.cfg).items() if not k.startswith(("search_", "target_mode"))}
+    data = {k: v for k, v in data.items() if k not in ("kind", "goal", "search", "scale", "trained_seconds", "path")}
+    data["cfg"] = {k: v for k, v in data["cfg"].items() if not k.startswith(("search_", "target_mode", "lr_schedule"))}
     torch.save(data, tmp_path / "old.pt")
-    assert RungValue.from_checkpoint(q, tmp_path / "old.pt", device=DEVICE).cfg.target_mode == "one_step"
-
-
-def test_an_unknown_target_mode_is_refused(rung) -> None:
-    value = RungValue(rung[0], small_config(target_mode="astar"), device=DEVICE)
-    with pytest.raises(ValueError, match="target_mode"):
-        value.train(max_updates=1)
+    again = load_heuristic(env, tmp_path / "old.pt")
+    assert isinstance(again, RungValue) and again.up_cfg.target_mode == "one_step" and again.update == 1
+    states = random_states(rung, 100, seed=9)
+    assert torch.equal(again.value(states), value.value(states))

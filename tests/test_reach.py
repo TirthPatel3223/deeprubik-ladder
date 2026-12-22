@@ -1,14 +1,14 @@
-"""Can a rung's actions reach the states the earlier rungs hand it? (core/reach.py), on the two-face toy puzzle."""
+"""Can a rung's actions reach the states the earlier rungs hand it? (deeprubik/ladder/reach.py), on the two-face toy puzzle."""
 from __future__ import annotations
 
 from dataclasses import replace
 
 import numpy as np
 
-from core.ladder import Ladder
-from core.quotient import ActionSet, Quotient
-from core.reach import Bridger, ReachGroup, check_reach, point_layout, table_point_perm
-from puzzles.toy.two_face_corners import LADDER
+from deeprubik.ladder.ladder import Ladder
+from deeprubik.ladder.quotient import ActionSet, Quotient
+from deeprubik.ladder.reach import Bridger, ReachGroup, check_reach, point_layout, table_point_perm
+from deeprubik.puzzles.toy.two_face_corners import LADDER
 
 
 def _quiet(_msg: str) -> None:

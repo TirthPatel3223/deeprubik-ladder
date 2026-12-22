@@ -984,7 +984,7 @@ def plot_12_effect_head_piece_attribution(
     ax_br = fig.add_subplot(gs[1, 1])
     moved_group = np.zeros((5, len(PIECE_GROUP_ORDER)), dtype=np.float64)
     for k in range(5):
-        m = reorder_last(ctx.tp.pview.moved[k].float().numpy(), meta.piece_order)  # (A_k, 73)
+        m = reorder_last(ctx.env.pieces.moved[k].float().numpy(), meta.piece_order)  # (A_k, 73)
         m = m / np.clip(m.sum(axis=-1, keepdims=True), 1e-12, None)
         mean_m = m.mean(axis=0)
         for gi, g in enumerate(PIECE_GROUP_ORDER):

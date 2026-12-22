@@ -245,10 +245,10 @@ footer{font:14px Poppins,system-ui,sans-serif;color:var(--soft);padding:40px 0 7
 <tr><td><b>Checks</b></td><td>Success rate and length on test sets</td><td class="us">Every solution replayed on the simulator. Acceptance: 100 of 100 deep scrambles solved. An exact coverage certificate for the ladder</td></tr>
 </tbody></table>
 </div>
-<p class="muted" style="font:14px Poppins,system-ui,sans-serif;margin-top:10px">The training loop, target-network rule and residual network in <code>core/davi.py</code> and <code>core/nnet.py</code> follow DeepXube [2] (MIT licence), and the code credits it.</p>
+<p class="muted" style="font:14px Poppins,system-ui,sans-serif;margin-top:10px">The training loop, target-network rule and residual network in <code>deeprubik/updaters/value.py</code> and <code>deeprubik/nnets/resnet_fc.py</code> follow DeepXube [2] (MIT licence), and the code credits it.</p>
 
 <h2 id="s4"><span class="n">4</span>From a puzzle file to a verified solver</h2>
-<p>One command, <code>python scripts/auto.py --tables puzzle.npz</code> (or <code>--geometry model.json</code>), runs every stage in Figure 2. Every stage resumes after an interruption, and every cached file carries a fingerprint of its inputs. No setting is chosen by hand.</p>
+<p>One command, <code>python -m deeprubik auto puzzle.npz</code> (or a 3D model, <code>model.json</code>), runs every stage in Figure 2. Every stage resumes after an interruption, and every cached file carries a fingerprint of its inputs. No setting is chosen by hand.</p>
 <figure class="wide scroll">
 <svg class="dia" viewBox="0 0 1120 500" style="min-width:860px" role="img" aria-label="Pipeline from puzzle inputs, through compile and verify, structure discovery, ladder design, macro harvest and certificate, to per-rung tables or networks, beam search, replay and acceptance, and then distillation into one token network tested zero-shot.">
 <g font-size="13">

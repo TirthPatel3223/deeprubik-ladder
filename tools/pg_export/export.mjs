@@ -1,4 +1,4 @@
-// Export cubing.js PuzzleGeometry puzzles as `puzzle-geometry/1` JSON, which core/geometry.py compiles into move
+// Export cubing.js PuzzleGeometry puzzles as `puzzle-geometry/1` JSON, which deeprubik/io/geometry.py compiles into move
 // tables and verifies (docs/universal_network.md, the corpus). cubing.js is MPL-2.0 / GPL-3.0 and is used here as
 // a library.
 //

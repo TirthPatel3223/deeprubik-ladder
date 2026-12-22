@@ -1,28 +1,26 @@
-"""From a bandaged puzzle to an ordinary one (core/groupoid.py), checked by brute force on two toys:
-the 8-puzzle (a tables puzzle with a BlockerRule) and a bandaged 2x2x2 (a 3D model, core/geometry.py)."""
+"""From a bandaged puzzle to an ordinary one (deeprubik/algebra/groupoid.py), checked by brute force on two toys:
+the 8-puzzle (a tables puzzle with a BlockerRule) and a bandaged 2x2x2 (a 3D model, deeprubik/io/geometry.py)."""
 from __future__ import annotations
-
-import subprocess
-import sys
 
 import numpy as np
 import pytest
 from sympy.combinatorics import Permutation, PermutationGroup
 
-from core.acceptance import AcceptanceConfig, deep_scrambles
-from core.auto import AutoConfig, run_auto
-from core.fingerprint import puzzle_fingerprint
-from core.geometry import GeometryError, compile_bandaged_geometry, compile_geometry, geometry_from_dict
-from core.groupoid import build_front, build_shape_graph, loop_edges, loop_permutations, prepare
-from core.ladder import Ladder, RungSpec
-from core.partial import PartialPuzzle
-from core.perm_model import build_point_model
-from core.puzzle_io import save_tables
-from core.structure import analyse
-from puzzles.registry import file_entry
-from puzzles.toy.bandaged_cube import bandaged_2x2_geometry, build_bandaged_2x2
-from puzzles.toy.sliding import HOME_GROUP_ORDER, SHAPES, STATE_COUNT, build_sliding
-
+from deeprubik.algebra.groupoid import build_front, loop_edges, loop_permutations, prepare
+from deeprubik.algebra.perm_model import build_point_model
+from deeprubik.algebra.structure import analyse
+from deeprubik.cli.main import main
+from deeprubik.io.geometry import GeometryError, compile_bandaged_geometry, compile_geometry, geometry_from_dict
+from deeprubik.io.tables import save_tables
+from deeprubik.ladder.acceptance import AcceptanceConfig, deep_scrambles
+from deeprubik.ladder.auto import AutoConfig, run_auto
+from deeprubik.ladder.ladder import Ladder
+from deeprubik.ladder.specs import RungSpec
+from deeprubik.puzzles.registry import file_entry
+from deeprubik.puzzles.toy.bandaged_cube import bandaged_2x2_geometry, build_bandaged_2x2
+from deeprubik.puzzles.toy.sliding import HOME_GROUP_ORDER, SHAPES, STATE_COUNT, build_sliding
+from deeprubik.sim.partial import PartialPuzzle
+from deeprubik.utils.fingerprint import puzzle_fingerprint
 from tests.test_autotrain import QUICK_ACCEPT, TINY
 
 
@@ -84,7 +82,7 @@ def test_coloured_count(sliding_front) -> None:
     the elements that only swap same-coloured tiles number 4! 4! / 2 (A_8 contains only even ones)."""
     from dataclasses import replace
 
-    from core.groupoid import coloured_count
+    from deeprubik.algebra.groupoid import coloured_count
 
     home = sliding_front.home
     perms = [np.argsort(home.idx[m]) for m in range(home.num_moves)]
@@ -145,7 +143,7 @@ def test_solver_on_both_toys(sliding_front, cube) -> None:
 
 
 def test_partial_scrambles_are_legal_and_reproducible(sliding) -> None:
-    from core.groupoid import proposals_per_move
+    from deeprubik.algebra.groupoid import proposals_per_move
 
     assert proposals_per_move(sliding) == 9.0                           # 24 slides; 24 legal ones over 9 shapes
     cfg = AcceptanceConfig(n_states=5, min_depth=50, max_depth=80)
@@ -167,36 +165,36 @@ def test_front_end_cache(sliding, tmp_path) -> None:
     assert plain.n == len(front.home_positions)
 
 
-def test_one_command_on_the_8_puzzle(sliding, tmp_path) -> None:
-    """scripts/auto.py's driver from a tables file to a verdict, then scripts/accept.py on its ladder."""
+def test_one_command_on_the_8_puzzle(sliding, tmp_path, capsys) -> None:
+    """The autopilot from a tables file to a verdict, then the command accept on its run folder."""
     path = tmp_path / "sliding.npz"
     save_tables(sliding, path)
     out = tmp_path / "run"
-    from core.puzzle_io import load_tables
+    from deeprubik.io.tables import load_tables
 
     entry = file_entry(load_tables(path)[0])
     summary = run_auto(entry, out_dir=out, cfg=AutoConfig(train=TINY, accept=QUICK_ACCEPT), log=lambda _m: None)
     assert summary["verdict"] == "PASS"
     assert summary["stages"]["front"]["group_order"] == HOME_GROUP_ORDER
     assert "Shape graph and loops" in (out / "report.md").read_text(encoding="utf-8")
-    res = subprocess.run([sys.executable, "scripts/accept.py", "--tables", str(path), "--ladder-file",
-                          str(out / "ladder.json"), "--out", str(tmp_path / "accept.json"), "--n", "8",
-                          "--min-depth", "50", "--max-depth", "200"], capture_output=True, text=True, timeout=600)
-    assert res.returncode == 0, res.stdout + res.stderr
-    assert "front end from" in res.stdout and "PASS" in res.stdout
+    capsys.readouterr()
+    assert main(["accept", str(out), "--puzzle", str(path), "--test", "8n_50dmin_200dmax",
+                 "--out", str(tmp_path / "accept.json")]) == 0
+    said = capsys.readouterr().out
+    assert "front end from" in said and "PASS" in said
 
 
 def test_curvy_copter_reduction_reaches_the_published_count() -> None:
     """The whole chain on a real jumbling puzzle: the simulator's engine, the exporter, the loader, the shape
     graph, the loops and the sifting. The coloured count of cube-shape positions comes out as Jaap's published
     figure, which the pipeline is never given. About 50 s the first time; the front end is then cached where
-    scripts/auto.py looks for it (data/auto/curvy_copter/front)."""
+    the command auto looks for it (data/auto/curvy_copter/front)."""
     from math import factorial as f
     from pathlib import Path
 
-    from core.groupoid import _Chain, coloured_count
-    from core.partial_io import ExportMissing
-    from puzzles.registry import get_puzzle
+    from deeprubik.algebra.groupoid import _Chain, coloured_count
+    from deeprubik.io.partial import ExportMissing
+    from deeprubik.puzzles.registry import get_puzzle
 
     entry = get_puzzle("curvy_copter")
     try:
@@ -261,8 +259,8 @@ def test_plain_curvy_copter_has_no_coarser_exact_key() -> None:
     plain Curvy Copter there is none: for any two shapes some word is legal from one and blocked from the other.
     The 12 edges' placements are far from enough: of their 1,973 joint placements, all but 4 come with more
     than one set of legal moves."""
-    from core.partial_io import ExportMissing
-    from puzzles.curvy.puzzle import load_curvy
+    from deeprubik.io.partial import ExportMissing
+    from deeprubik.puzzles.curvy.puzzle import load_curvy
 
     try:
         loaded = load_curvy("curvy_copter")
@@ -303,8 +301,8 @@ def test_a_beam_search_finds_the_curvy_copter_shape_walk() -> None:
     """The measurement behind docs/bandaged.md's route for a shape graph too big to table: a beam search over
     shapes, scored by the number of stickers away from the home positions (nothing puzzle-specific), from the
     plain Curvy Copter's deepest shapes back to the cube shape, against the exact distances."""
-    from core.partial_io import ExportMissing
-    from puzzles.curvy.puzzle import load_curvy
+    from deeprubik.io.partial import ExportMissing
+    from deeprubik.puzzles.curvy.puzzle import load_curvy
 
     try:
         g = load_curvy("curvy_copter").graph

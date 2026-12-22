@@ -5,7 +5,7 @@ STRICT SAFETY GUARANTEES:
 - Forces ``CUDA_VISIBLE_DEVICES=""`` before importing ``torch`` and asserts
   ``not torch.cuda.is_available()`` so 0 bytes of VRAM are ever touched.
 - Caps PyTorch CPU threads so concurrent GPU training jobs are not starved.
-- Builds the Maltese ``WholePuzzle`` / ``TorchPair`` directly from cached rung
+- Builds the Maltese ``WholePuzzle`` / ``PairedEnv`` directly from cached rung
   action JSONs (skipping 280 MB coset tables and 240 MB rung MLP checkpoints).
 - Never modifies any file outside ``visualization/``.
 """
@@ -37,22 +37,25 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core.harvest import WordAlgebra  # noqa: E402
-from core.ladder import Ladder, Rung  # noqa: E402
-from core.perm_model import build_point_model  # noqa: E402
-from core.pieces import PieceSpec, build_piece_spec  # noqa: E402
-from core.quotient import ActionSet, Quotient  # noqa: E402
-from core.structure import analyse  # noqa: E402
-from core.token_net import TokenNet, TokenNetConfig, TokenValue  # noqa: E402
-from core.tokens import (  # noqa: E402
-    TorchPair,
-    build_token_spec,
-    generator_families,
-    geometry_for,
-)
-from core.whole import PhaseSampler, TorchBaseline, WholeConfig, WholePuzzle, WholeValue  # noqa: E402
-from puzzles.maltese_gear import geometry as maltese_geo  # noqa: E402
-from puzzles.registry import get_puzzle  # noqa: E402
+from deeprubik.algebra.words import WordAlgebra  # noqa: E402
+from deeprubik.ladder.ladder import Ladder, Rung  # noqa: E402
+from deeprubik.algebra.perm_model import build_point_model  # noqa: E402
+from deeprubik.tokens.pieces import PieceSpec, build_piece_spec  # noqa: E402
+from deeprubik.ladder.quotient import ActionSet, Quotient  # noqa: E402
+from deeprubik.algebra.structure import analyse  # noqa: E402
+from deeprubik.tokens.env import PairedEnv  # noqa: E402
+from deeprubik.tokens.net import TokenNet, TokenNetConfig  # noqa: E402
+from deeprubik.tokens.spec import build_token_spec  # noqa: E402
+from deeprubik.tokens.structure import generator_families  # noqa: E402
+from deeprubik.tokens.tasks import TaskConfig  # noqa: E402
+from deeprubik.base.checkpoint import load_checkpoint  # noqa: E402
+from deeprubik.base.levers import known_fields  # noqa: E402
+from deeprubik.whole.puzzle import WholePuzzle  # noqa: E402
+from deeprubik.whole.shaping import Baseline  # noqa: E402
+from deeprubik.whole.value import WholeValue  # noqa: E402
+from deeprubik.whole.walks import PhaseSampler  # noqa: E402
+from deeprubik.puzzles.maltese_gear import geometry as maltese_geo  # noqa: E402
+from deeprubik.puzzles.registry import get_puzzle  # noqa: E402
 
 VONLY_CHECKPOINT = ROOT / "data" / "universal" / "probe" / "maltese" / "pieces_vonly_192x4_382min_w1024.pt"
 QHEAD_SELF_CHECKPOINT = ROOT / "data" / "universal" / "probe" / "maltese" / "qhead_self_192x4_120min.pt"
@@ -104,9 +107,9 @@ class MalteseContext:
     wp: WholePuzzle
     spec: Any
     pieces: PieceSpec
-    tp: TorchPair
-    cfg: WholeConfig
-    baseline: TorchBaseline
+    env: PairedEnv
+    cfg: TaskConfig
+    baseline: Baseline
     sampler: PhaseSampler
     notation: Any
     meta: TokenMetadata
@@ -208,7 +211,7 @@ def build_token_metadata(model, structure, pieces: PieceSpec) -> TokenMetadata:
             sort_keys.append(skey)
             tok_idx += 1
 
-    # Group 2: generator tokens in the exact order produced by core.tokens.generator_families
+    # Group 2: generator tokens in the exact order produced by deeprubik.tokens.features.generator_families
     _family, _amount, _orders, canon = generator_families(model.gens)
     for fi, first_move in enumerate(canon.tolist()):
         gname = model.move_names[int(first_move)] if model.move_names else str(fi)
@@ -252,7 +255,7 @@ def build_token_metadata(model, structure, pieces: PieceSpec) -> TokenMetadata:
 
 
 def load_maltese_cpu(verify_reference: bool = True, max_threads: int = 4) -> MalteseContext:
-    """Build the Maltese TorchPair, PieceSpec, TorchBaseline, and PhaseSampler strictly on CPU."""
+    """Build the Maltese PairedEnv, PieceSpec, Baseline and PhaseSampler strictly on CPU."""
     configure_cpu_threads(max_threads)
     entry = get_puzzle("maltese")
     puzzle = entry.build()
@@ -260,9 +263,9 @@ def load_maltese_cpu(verify_reference: bool = True, max_threads: int = 4) -> Mal
     structure = analyse(model)
     ladder = _load_lightweight_maltese_ladder(entry, model, structure)
     wp = WholePuzzle(ladder, mask="rung")
-    frames, empty, axes = geometry_for(entry.name)
-    spec = build_token_spec(wp, frames, empty, name=entry.name, axes=axes)
-    pieces = build_piece_spec(wp, frames, axes)
+    placement = entry.placement()
+    spec = build_token_spec(wp, placement, name=entry.name)
+    pieces = build_piece_spec(wp, placement)
 
     if verify_reference and MALTESE_REF_JSON.exists():
         ref = json.loads(MALTESE_REF_JSON.read_text())
@@ -278,15 +281,15 @@ def load_maltese_cpu(verify_reference: bool = True, max_threads: int = 4) -> Mal
             if actual != expected_hash:
                 raise AssertionError(f"TokenSpec.{field_name} hash mismatch ({actual} != {expected_hash})")
 
-    tp = TorchPair(wp, spec, device="cpu", pieces=pieces)
+    env = PairedEnv(wp, spec, device="cpu", pieces=pieces)
 
-    # Load WholeConfig + teacher mixed means so TorchBaseline & PhaseSampler match training exactly.
-    cfg = WholeValue.read_config(TEACHER_CONFIG_PT)
+    # The walks and the teacher's mean costs, so the potential and the PhaseSampler match training exactly.
+    cfg = known_fields(TaskConfig, WholeValue.modern_settings(load_checkpoint(TEACHER_CONFIG_PT)))
     if TEACHER_TRAIN_JSON.exists():
         rec = json.loads(TEACHER_TRAIN_JSON.read_text())
         cfg.rung_costs = tuple(round(float(m), 3) for m in rec["teacher"]["mixed"])
-    baseline = TorchBaseline(cfg.baseline, cfg.rung_costs, tp.tw, cfg.mixed_unsolved)
-    sampler = PhaseSampler(tp, cfg, lambda _m: None)
+    baseline = Baseline(cfg, env)
+    sampler = PhaseSampler(env, cfg)
     notation = entry.notation(WordAlgebra(model))
     meta = build_token_metadata(model, structure, pieces)
 
@@ -298,7 +301,7 @@ def load_maltese_cpu(verify_reference: bool = True, max_threads: int = 4) -> Mal
         wp=wp,
         spec=spec,
         pieces=pieces,
-        tp=tp,
+        env=env,
         cfg=cfg,
         baseline=baseline,
         sampler=sampler,
@@ -340,12 +343,12 @@ def sample_stage_states(ctx: MalteseContext, n_per_stage: int = 32, seed: int = 
     """Sample ``n_per_stage`` realistic states strictly in each solver phase k in 0..4."""
     torch.manual_seed(seed)
     np.random.seed(seed)
-    tp = ctx.tp
+    env = ctx.env
     cfg = ctx.cfg
     sampler = ctx.sampler
     out: dict[int, torch.Tensor] = {}
 
-    for k in range(tp.K):
+    for k in range(env.K):
         collected: list[torch.Tensor] = []
         need = n_per_stage
         attempts = 0
@@ -354,21 +357,21 @@ def sample_stage_states(ctx: MalteseContext, n_per_stage: int = 32, seed: int = 
             if attempts > 30:
                 raise RuntimeError(f"Could not sample {n_per_stage} states in phase {k}")
             m = max(need * 3, 64)
-            x = tp.tq.goal_batch(m)
-            if k + 1 < tp.K:
+            x = env.goal_batch(m)
+            if k + 1 < env.K:
                 x = sampler.walk(x, k + 1, torch.full((m,), cfg.mix_walks[k + 1], dtype=torch.long))
             # Avoid 0-step walks on rung k so rung k is genuinely unsolved (phase == k).
             low = 1
             high = max(2, cfg.depths[k] + 1)
             x = sampler.walk(x, k, torch.randint(low, high, (m,), dtype=torch.long))
-            ph = tp.phase(x)
+            ph = env.phase(x)
             good = x[ph == k]
             if good.shape[0] > 0:
                 take = good[:need]
                 collected.append(take)
                 need -= take.shape[0]
         states = torch.cat(collected, dim=0)
-        assert (tp.phase(states) == k).all(), f"Sampled state not in phase {k}"
+        assert (env.phase(states) == k).all(), f"Sampled state not in phase {k}"
         out[k] = states
     return out
 
@@ -380,13 +383,13 @@ def format_action_word(ctx: MalteseContext, global_action_id: int) -> str:
 
 
 @torch.no_grad()
-def trace_encode(net: TokenNet, tp: TorchPair, states: torch.Tensor, verify: bool = True) -> dict[str, torch.Tensor]:
+def trace_encode(net: TokenNet, env: PairedEnv, states: torch.Tensor, verify: bool = True) -> dict[str, torch.Tensor]:
     """Exact CPU forward pass of ``TokenNet.encode`` capturing all self-attention weights and biases.
 
     Returns tensors in native token order (73 piece tokens + 3 generator tokens = 76).
     """
-    view = tp.pview if net.cfg.pieces else tp
-    vis = tp.piece_state(states) if net.cfg.pieces else tp.visible(states)
+    view = env.pieces if net.cfg.pieces else env.stickers
+    vis = env.piece_classes(states) if net.cfg.pieces else env.visible(states)
 
     dyn, match = view.token_inputs(vis)
     if net.cfg.home and not net.cfg.pieces:
@@ -476,16 +479,16 @@ def trace_advantage(
 ) -> dict[str, torch.Tensor]:
     """Exact CPU forward pass of ``TokenNet.advantage`` capturing macro-to-piece cross-attention."""
     assert net.cfg.dec_layers > 0, "trace_advantage requires a checkpoint with dec_layers > 0"
-    tp = ctx.tp
-    view = tp.pview if net.cfg.pieces else tp
-    vis = tp.piece_state(states) if net.cfg.pieces else tp.visible(states)
+    env = ctx.env
+    view = env.pieces if net.cfg.pieces else env.stickers
+    vis = env.piece_classes(states) if net.cfg.pieces else env.visible(states)
 
     if enc_out is None:
-        enc_out = trace_encode(net, tp, states, verify=verify)
+        enc_out = trace_encode(net, env, states, verify=verify)
     h, pooled, r = enc_out["h"], enc_out["pooled"], enc_out["r"]
 
-    kids = tp.step_all_phase(states, k)
-    x_child, h_child = tp.child_features(states, kids, k, ctx.baseline, home=net.cfg.home)
+    kids = env.children(states, k)
+    x_child, h_child = env.child_features(states, kids, k, ctx.baseline, home=net.cfg.home)
 
     n_pos = view.D
     g = net.u(h[:, :n_pos])  # (B, 73, E)
@@ -528,9 +531,9 @@ def trace_advantage(
     hid = F.gelu(net.a_hid(net.dec_norm(z)))
     adv = net.a_out(hid).squeeze(-1).float() * view.scale
 
-    cost = tp.costs[k][None, :]
+    cost = env.phase_costs[k][None, :]
     q_vals = torch.maximum(cost + h_child + r[:, None] + adv, cost)
-    goal = tp.tq.is_goal(kids.reshape(-1, kids.shape[-1])).reshape(kids.shape[0], kids.shape[1])
+    goal = env.is_goal(kids.reshape(-1, kids.shape[-1])).reshape(kids.shape[0], kids.shape[1])
     q_vals = torch.where(goal, cost.expand_as(q_vals), q_vals)
 
     dec_attn_stack = torch.stack(dec_attn, dim=1)  # (B, L_dec, H_dec, A_k, 76)
@@ -546,7 +549,7 @@ def trace_advantage(
     return {
         "adv": adv,                           # (B, A_k)
         "q_values": q_vals,                   # (B, A_k)
-        "costs": tp.costs[k].float(),         # (A_k,)
+        "costs": env.phase_costs[k].float(),         # (A_k,)
         "dec_attn": dec_attn_stack,           # (B, 2, 4, A_k, 76)
         "dec_qk": dec_qk_stack,               # (B, 2, 4, A_k, 76)
         "dec_bias": bias.float(),             # (B, 4, A_k, 76)
@@ -554,7 +557,7 @@ def trace_advantage(
         "dec_ag_bias": ag_bias.float() if ag_bias is not None else None,
         "effect_relations": eff.float(),      # (B, A_k, 73, 5) [moved, lands, leaves, stays, dh]
         "effect_piece_norm": effect_piece_norm,  # (B, A_k, 73)
-        "global_action_ids": tp.ids[k].cpu().numpy(),  # (A_k,)
+        "global_action_ids": env.phase_actions[k].cpu().numpy(),  # (A_k,)
     }
 
 

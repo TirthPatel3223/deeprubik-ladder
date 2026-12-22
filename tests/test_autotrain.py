@@ -6,17 +6,26 @@ from dataclasses import replace
 
 import pytest
 
-from core.acceptance import AcceptanceConfig
-from core.auto import AutoConfig, run_auto
-from core.autotrain import (AutoTrainConfig, _plateaued, _stalled, _values_settled, autotrain_rung, calibration, match_curve, mixing_length,
-                            time_per_test_state)
-from core.ladder import Ladder, RungSpec
-from core.quotient import TorchQuotient
-from puzzles.registry import PuzzleEntry, get_puzzle
+from deeprubik.base.trainer import TrainerConfig
+from deeprubik.cli.main import main
+from deeprubik.heuristics.testing import calibration, plateaued, solve_states, stalled, time_per_state, values_settled
+from deeprubik.ladder.acceptance import AcceptanceConfig
+from deeprubik.ladder.auto import AutoConfig, run_auto
+from deeprubik.ladder.autotrain import AutoTrainConfig, autotrain_rung
+from deeprubik.ladder.ladder import Ladder
+from deeprubik.ladder.rung_env import RungEnv
+from deeprubik.ladder.specs import RungSpec
+from deeprubik.nnets.resnet_fc import ResnetConfig
+from deeprubik.pathfinding.common import Solution
+from deeprubik.puzzles.registry import PuzzleEntry, get_puzzle
+from deeprubik.updaters.value import DaviConfig
+from deeprubik.updaters.walks import match_curve, mixing_length
+from tests.small_nets import make_value
 
 TINY = AutoTrainConfig(test_states=8, final_states=8, min_depth=50, max_depth=200, round_minutes=0.05, eval_beam=64,
-                       eval_time=10.0, stall_tests=2, min_updates_per_repair=2, plateau_tests=2, max_minutes=2.0,
-                       res_dim=64, num_blocks=1, batch_size=256, states_per_update=4000, itrs_per_update=20, walk_min=5)
+                       eval_time=10.0, stall_tests=2, min_updates_per_repair=2, plateau_tests=2, max_minutes=2.0, walk_min=5,
+                       net=ResnetConfig(res_dim=64, num_blocks=1), up=DaviConfig(states_per_update=4000),
+                       tr=TrainerConfig(batch_size=256, itrs_per_update=20, force_sync=4))
 QUICK_ACCEPT = AcceptanceConfig(n_states=8, min_depth=50, max_depth=200, time_limit=20.0, extended_time_limit=20.0)
 TOY_LEARNED = [RungSpec("place", [(0, "multiset")], max_actions=16),
                RungSpec("twist", [(0, "full")], mode="learned", max_actions=64)]
@@ -28,13 +37,13 @@ def _quiet(_msg: str) -> None:
 
 def test_progress_rules() -> None:
     rows = lambda *xs: [{"solved": x, "mean_cost": c} for x, c in xs]  # noqa: E731
-    assert not _stalled(rows((0.1, None), (0.2, None)), 2)
-    assert _stalled(rows((0.5, None), (0.4, None), (0.5, None)), 2)
-    assert not _stalled(rows((0.5, None), (0.4, None), (0.6, None)), 2)
-    assert not _plateaued(rows((1.0, 50.0), (1.0, 45.0)), 2, 0.01, 1.0)
-    assert _plateaued(rows((1.0, 45.0), (1.0, 45.2), (1.0, 44.9)), 2, 0.01, 1.0)
-    assert not _plateaued(rows((1.0, 45.0), (1.0, 46.0), (1.0, 40.0)), 2, 0.01, 1.0)
-    assert not _plateaued(rows((0.9, 30.0), (1.0, 45.0), (1.0, 45.0)), 2, 0.01, 1.0)   # partial solves do not count
+    assert not stalled(rows((0.1, None), (0.2, None)), 2)
+    assert stalled(rows((0.5, None), (0.4, None), (0.5, None)), 2)
+    assert not stalled(rows((0.5, None), (0.4, None), (0.6, None)), 2)
+    assert not plateaued(rows((1.0, 50.0), (1.0, 45.0)), 2, 0.01, 1.0)
+    assert plateaued(rows((1.0, 45.0), (1.0, 45.2), (1.0, 44.9)), 2, 0.01, 1.0)
+    assert not plateaued(rows((1.0, 45.0), (1.0, 46.0), (1.0, 40.0)), 2, 0.01, 1.0)
+    assert not plateaued(rows((0.9, 30.0), (1.0, 45.0), (1.0, 45.0)), 2, 0.01, 1.0)   # partial solves do not count
 
 
 def test_values_settled_rule() -> None:
@@ -42,24 +51,23 @@ def test_values_settled_rule() -> None:
     rows = lambda *xs: [{"solved": 1.0, "mean_cost": 50.0, "mean_value": v} for v in xs]  # noqa: E731
     assert calibration({"mean_cost": 50.0, "mean_value": 40.0}) == pytest.approx(0.8)
     assert calibration({"mean_cost": None, "mean_value": 40.0}) is None
-    assert not _values_settled(rows(10.0, 20.0, 30.0), 2, 0.02, 1.0)          # still rising: keep training
-    assert _values_settled(rows(40.0, 40.5, 39.0), 2, 0.02, 1.0)              # flat
-    assert not _values_settled(rows(40.0), 2, 0.02, 1.0)                      # too few tests
-    assert not _values_settled([{"solved": 0.5, "mean_cost": 50.0, "mean_value": 40.0}] * 4, 2, 0.02, 1.0)
+    assert not values_settled(rows(10.0, 20.0, 30.0), 2, 0.02, 1.0)          # still rising: keep training
+    assert values_settled(rows(40.0, 40.5, 39.0), 2, 0.02, 1.0)              # flat
+    assert not values_settled(rows(40.0), 2, 0.02, 1.0)                      # too few tests
+    assert not values_settled([{"solved": 0.5, "mean_cost": 50.0, "mean_value": 40.0}] * 4, 2, 0.02, 1.0)
 
 
 def test_test_states_get_time_in_proportion_to_the_moves() -> None:
     """A beam step scores every move, so a rung with more moves gets more time per test state, never less."""
-    cfg = AutoTrainConfig()
-    assert time_per_test_state(cfg, 7) == 15.0 and time_per_test_state(cfg, 72) == 15.0
-    assert time_per_test_state(cfg, 138) == pytest.approx(28.75)          # the designed Maltese ring
-    assert time_per_test_state(cfg, 376) == pytest.approx(15.0 * 376 / 72)
+    assert time_per_state(7) == 15.0 and time_per_state(72) == 15.0
+    assert time_per_state(138) == pytest.approx(28.75)                    # the designed Maltese ring
+    assert time_per_state(376) == pytest.approx(15.0 * 376 / 72)
 
 
 def test_walk_length_rule_on_the_toy(toy) -> None:
     _, model, st = toy
     ladder = Ladder(model, st, TOY_LEARNED, mitm_radius=4, log=_quiet).build()
-    curve = match_curve(TorchQuotient(ladder.rungs[1].quotient, "cpu"), n_walks=2048, max_len=300)
+    curve = match_curve(RungEnv(ladder.rungs[1].quotient, "cpu"), n_walks=2048, max_len=300)
     # one twisting macro already scrambles the twists: the curve starts near its mixed value (1/3)
     assert curve[0] < 1.0 and abs(curve[-50:].mean() - 1 / 3) < 0.02
     assert 1 <= mixing_length(curve) <= 60
@@ -94,7 +102,7 @@ def test_action_repair_rebuilds_the_rung_and_keeps_the_network(toy, tmp_path) ->
     assert record["fingerprint"] == ladder.rungs[1].info["fingerprint"]["actions"]
 
 
-def test_one_command_on_a_hand_written_ladder(toy, tmp_path) -> None:
+def test_one_command_on_a_hand_written_ladder(toy, tmp_path, capsys) -> None:
     puzzle, _, _ = toy
     toy_entry = get_puzzle("toy")
     entry = PuzzleEntry("toy", toy_entry.title, toy_entry.build, lambda: {"learned": TOY_LEARNED}, toy_entry.notation)
@@ -110,24 +118,17 @@ def test_one_command_on_a_hand_written_ladder(toy, tmp_path) -> None:
     assert again["started"] == summary["started"] and again["invocations"] == 2   # the time of both runs counts
     assert again["minutes"] >= summary["minutes"] and "over 2 runs" in (tmp_path / "report.md").read_text()
 
-    # scripts/accept.py on the run's ladder.json: specs and build radius come from the file, so the trained
-    # rungs are used as they are; another radius is refused rather than rebuilding every rung
-    import subprocess
-    import sys
-    from pathlib import Path
-
-    root = Path(__file__).resolve().parents[1]
+    # the command accept on the run folder: specs and build radius come from its ladder.json, so the trained rungs are used as
+    # they are; another radius is refused rather than rebuilding every rung
     files = sorted(p.name for p in (tmp_path / "rungs").iterdir())
     out = tmp_path / "cli_acceptance.json"
-    cmd = [sys.executable, str(root / "scripts" / "accept.py"), "--puzzle", "toy", "--ladder-file",
-           str(tmp_path / "ladder.json"), "--out", str(out), "--n", "8", "--min-depth", "50", "--max-depth", "200",
-           "--time-limit", "20", "--extended-time-limit", "20"]
-    done = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=600)
-    assert done.returncode == 0, done.stdout + done.stderr
+    command = ["accept", str(tmp_path), "--test", "8n_50dmin_200dmax_20sec_20sec2", "--out", str(out)]
+    assert main(command) == 0
     assert json.loads(out.read_text())["verdict"] == "PASS"
     assert sorted(p.name for p in (tmp_path / "rungs").iterdir()) == files      # nothing rebuilt or set aside
-    wrong = subprocess.run(cmd + ["--radius", "5"], cwd=root, capture_output=True, text=True, timeout=600)
-    assert wrong.returncode == 2 and "radius 4" in wrong.stderr
+    capsys.readouterr()
+    assert main([*command, "--radius", "5"]) == 2
+    assert "radius 4" in capsys.readouterr().err
 
 
 def test_one_command_with_an_automatic_ladder(tmp_path) -> None:
@@ -142,38 +143,37 @@ def test_a_test_stops_early_only_after_a_failure(toy, monkeypatch) -> None:
     has failed: a weak network costs little, a perfect one is always checked on every state."""
     import numpy as np
 
-    import core.autotrain as at
-    from core.davi import DaviConfig, RungValue
 
     _, model, st = toy
     ladder = Ladder(model, st, TOY_LEARNED, mitm_radius=4, log=_quiet).build()
     q = ladder.rungs[1].quotient
-    value = RungValue(q, DaviConfig(res_dim=16, num_blocks=1), device="cpu")
+    value = make_value(q, "cpu", res_dim=16, num_blocks=1)
     goal = q.goal[None, :]
     other = q.step(goal, 0)                                        # one action away: not the goal
-    monkeypatch.setattr(at, "beam_search", lambda tq, vf, start, **kw: ([], 0.0) if bool(tq.is_goal(start[None])[0]) else None)
+    monkeypatch.setattr(value.search, "once", lambda guide, start, *a, **kw:
+                        Solution([], 0.0) if bool(guide.env.is_goal(start[None])[0]) else None)
 
     # budget -1: already spent (a zero budget can read as unspent on a coarse clock)
-    perfect = at.evaluate(value, np.repeat(goal, 20, axis=0), 64, 0.3, 5.0, give_up=8, budget=-1.0)
+    perfect = solve_states(value, np.repeat(goal, 20, axis=0), 64, 0.3, 5.0, give_up=8, budget=-1.0)
     assert perfect["complete"] and perfect["tested"] == 20 and perfect["solved"] == 1.0
     some = np.concatenate([np.repeat(goal, 10, axis=0), np.repeat(other, 20, axis=0)])
-    mixed = at.evaluate(value, some, 64, 0.3, 5.0, give_up=8, budget=-1.0)
+    mixed = solve_states(value, some, 64, 0.3, 5.0, give_up=8, budget=-1.0)
     assert not mixed["complete"] and mixed["tested"] == 11 and mixed["solved"] == 10 / 11
     assert mixed["time_cap"] == 5.0
 
     # with time in proportion to the moves a failing state can take long, so a test of a network that solves
     # nothing stops as soon as the budget is gone, and the final test stops after a number of failures
     none = np.repeat(other, 20, axis=0)
-    spent = at.evaluate(value, none, 64, 0.3, 5.0, give_up=8, budget=-1.0)
+    spent = solve_states(value, none, 64, 0.3, 5.0, give_up=8, budget=-1.0)
     assert spent["tested"] == 1 and spent["solved"] == 0.0
-    assert at.evaluate(value, none, 64, 0.3, 5.0, give_up=8)["tested"] == 8     # no budget: the first 8 decide
-    final = at.evaluate(value, some, 64, 0.3, 5.0, give_up=len(some), max_failures=3)
+    assert solve_states(value, none, 64, 0.3, 5.0, give_up=8)["tested"] == 8     # no budget: the first 8 decide
+    final = solve_states(value, some, 64, 0.3, 5.0, give_up=len(some), max_failures=3)
     assert final["tested"] == 13 and final["solved"] == 10 / 13
 
 
 def test_the_autopilot_gives_tests_time_in_proportion_to_the_moves(toy, tmp_path, monkeypatch) -> None:
-    """Every test of the rung, the final one included, allows the time of ``time_per_test_state``."""
-    import core.autotrain as at
+    """Every test of the rung, the final one included, allows the time of ``time_per_state``."""
+    import deeprubik.ladder.autotrain as at
 
     _, model, st = toy
     ladder = Ladder(model, st, TOY_LEARNED, mitm_radius=4, log=_quiet).build(cache_dir=tmp_path)
@@ -185,7 +185,7 @@ def test_the_autopilot_gives_tests_time_in_proportion_to_the_moves(toy, tmp_path
         return {"solved": 1.0, "tested": len(states), "n": len(states), "complete": True, "mean_cost": 40.0,
                 "mean_actions": 5.0, "seconds_per_state": 0.0, "mean_value": 0.0}
 
-    monkeypatch.setattr(at, "evaluate", scripted)
+    monkeypatch.setattr(at, "solve_states", scripted)
     cfg = replace(TINY, round_minutes=0.02, max_minutes=5.0, eval_time=10.0, eval_time_moves=max(1, n // 4))
     at.autotrain_rung(ladder, 1, tmp_path, cfg, log=_quiet)
     assert len(calls) >= 2 and calls[-1][0] and not calls[0][0]
@@ -194,7 +194,7 @@ def test_the_autopilot_gives_tests_time_in_proportion_to_the_moves(toy, tmp_path
 
 def test_the_best_network_is_kept(toy, tmp_path, monkeypatch) -> None:
     """Phase B keeps training while the cost falls; if later networks score worse, the best one is restored."""
-    import core.autotrain as at
+    import deeprubik.ladder.autotrain as at
 
     _, model, st = toy
     ladder = Ladder(model, st, TOY_LEARNED, mitm_radius=4, log=_quiet).build(cache_dir=tmp_path)
@@ -209,7 +209,7 @@ def test_the_best_network_is_kept(toy, tmp_path, monkeypatch) -> None:
         return {"solved": 1.0, "tested": len(states), "n": len(states), "complete": True, "mean_cost": next(scores),
                 "mean_actions": 5.0, "seconds_per_state": 0.0, "mean_value": 0.0}
 
-    monkeypatch.setattr(at, "evaluate", scripted)
+    monkeypatch.setattr(at, "solve_states", scripted)
     cfg = replace(TINY, round_minutes=0.02, max_minutes=5.0)
     ladder, record = at.autotrain_rung(ladder, 1, tmp_path, cfg, log=_quiet)
     assert record["status"] == "done" and record["best"]["mean_cost"] == 40.0
@@ -220,7 +220,7 @@ def test_the_best_network_is_kept(toy, tmp_path, monkeypatch) -> None:
 def test_the_best_network_is_kept_when_later_ones_fail_states(toy, tmp_path, monkeypatch) -> None:
     """The Maltese ring rung of the designed ladder: its best network was also the last one to solve every test
     state, and every later network failed some states until the time cap. The best one must still be kept."""
-    import core.autotrain as at
+    import deeprubik.ladder.autotrain as at
 
     _, model, st = toy
     ladder = Ladder(model, st, TOY_LEARNED, mitm_radius=4, log=_quiet).build(cache_dir=tmp_path)
@@ -236,7 +236,7 @@ def test_the_best_network_is_kept_when_later_ones_fail_states(toy, tmp_path, mon
             return {**row, "solved": 1.0, "tested": len(states), "complete": True, "mean_cost": 60.0 - 10 * len(seen)}
         return {**row, "solved": 0.9, "tested": 10, "complete": False, "mean_cost": 45.0}
 
-    monkeypatch.setattr(at, "evaluate", scripted)
+    monkeypatch.setattr(at, "solve_states", scripted)
     cfg = replace(TINY, round_minutes=0.02, max_minutes=0.15)  # two full tests never plateau: the time cap ends it
     ladder, record = at.autotrain_rung(ladder, 1, tmp_path, cfg, log=_quiet)
     assert len(seen) > 2 and seen[-1] != seen[1]

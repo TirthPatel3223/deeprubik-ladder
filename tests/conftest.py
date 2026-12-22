@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import pytest
 
-from core.perm_model import build_point_model
-from core.structure import analyse
-from puzzles.maltese_gear.puzzle import build_maltese_gear_puzzle
-from puzzles.tangram.puzzle import build_tangram_puzzle
-from puzzles.toy.two_face_corners import build_two_face_corners
+from deeprubik.algebra.perm_model import build_point_model
+from deeprubik.algebra.structure import analyse
+from deeprubik.puzzles.maltese_gear.puzzle import build_maltese_gear_puzzle
+from deeprubik.puzzles.tangram.puzzle import build_tangram_puzzle
+from deeprubik.puzzles.toy.two_face_corners import build_two_face_corners
 
 
 @pytest.fixture(scope="session")

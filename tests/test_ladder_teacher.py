@@ -1,4 +1,4 @@
-"""The ladder teacher (core/ladder_teacher.py) on the toy puzzle, against its tables and the exact cost-to-go."""
+"""The ladder teacher (deeprubik/whole/ladder_teacher.py) on the toy puzzle, against its tables and the exact cost-to-go."""
 from __future__ import annotations
 
 import copy
@@ -8,10 +8,12 @@ import numpy as np
 import pytest
 import torch
 
-from core.ladder import Ladder
-from core.ladder_teacher import LadderTeacher
-from core.whole import PhaseSampler, TorchWhole, WholeConfig, WholePuzzle
-from puzzles.toy.two_face_corners import LADDER
+from deeprubik.ladder.ladder import Ladder
+from deeprubik.puzzles.toy.two_face_corners import LADDER
+from deeprubik.whole.env import PhasedEnv
+from deeprubik.whole.ladder_teacher import LadderTeacher
+from deeprubik.whole.puzzle import WholePuzzle
+from deeprubik.whole.walks import PhaseSampler, PhaseWalkConfig
 from tests.test_whole import exact_values
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
@@ -22,14 +24,10 @@ def setup(toy):
     _puzzle, model, st = toy
     ladder = Ladder(model, st, LADDER, mitm_radius=4, log=lambda _m: None).build()
     wp = WholePuzzle(ladder)
-    tw = TorchWhole(wp, DEVICE)
-    cfg = WholeConfig()
-    sampler = PhaseSampler(tw, cfg, lambda _m: None)
-    sampler.measure_walks()
-    d = np.asarray(cfg.depths, dtype=float)
-    cfg.phase_weights = tuple((d / d.sum()).tolist())   # as scripts/distil_whole.py sets them
+    env = PhasedEnv(wp, DEVICE)
+    sampler = PhaseSampler(env, PhaseWalkConfig()).prepare()
     torch.manual_seed(0)
-    return ladder, wp, tw, sampler
+    return ladder, wp, env, sampler
 
 
 def _table_dist(rung, vec: np.ndarray) -> np.ndarray:
@@ -39,8 +37,8 @@ def _table_dist(rung, vec: np.ndarray) -> np.ndarray:
 
 
 def test_teacher_is_the_rung_table_plus_the_later_means(setup) -> None:
-    ladder, wp, tw, sampler = setup
-    teacher = LadderTeacher(ladder, tw, sampler, n_mixed=4096)
+    ladder, wp, env, sampler = setup
+    teacher = LadderTeacher(ladder, env, sampler, n_mixed=4096)
     assert teacher.kinds == ["table", "table"]
     states, _keys, J = exact_values(wp)
     v = teacher.value(torch.as_tensor(states, device=DEVICE)).cpu().numpy()
@@ -61,7 +59,7 @@ def test_teacher_is_the_rung_table_plus_the_later_means(setup) -> None:
 
 def test_a_rung_network_is_read_like_a_table(setup) -> None:
     """The network path, with a stand-in 'network' that reads rung 1's table: the same values as the table path."""
-    ladder, wp, tw, sampler = setup
+    ladder, wp, env, sampler = setup
     rung1 = ladder.rungs[1]
 
     class TableNet:
@@ -77,9 +75,9 @@ def test_a_rung_network_is_read_like_a_table(setup) -> None:
     swapped.table, swapped.heuristic = None, TableNet()
     fake = SimpleNamespace(rungs=[ladder.rungs[0], swapped])
     torch.manual_seed(1)
-    a = LadderTeacher(ladder, tw, sampler, n_mixed=4096)
+    a = LadderTeacher(ladder, env, sampler, n_mixed=4096)
     torch.manual_seed(1)
-    b = LadderTeacher(fake, tw, sampler, n_mixed=4096)
+    b = LadderTeacher(fake, env, sampler, n_mixed=4096)
     assert b.kinds == ["table", "network"]
     assert a.mixed == pytest.approx(b.mixed)
     states, _keys, _J = exact_values(wp)
@@ -88,14 +86,14 @@ def test_a_rung_network_is_read_like_a_table(setup) -> None:
 
 
 def test_child_values_are_cost_plus_the_childs_value(setup) -> None:
-    ladder, wp, tw, sampler = setup
-    teacher = LadderTeacher(ladder, tw, sampler, n_mixed=4096)
+    ladder, wp, env, sampler = setup
+    teacher = LadderTeacher(ladder, env, sampler, n_mixed=4096)
     par = sampler.sample(256)
-    ph = tw.phase(par)
-    for k in range(tw.K):
+    ph = env.phase(par)
+    for k in range(env.K):
         p = par[ph == k]
         kids, q = teacher.child_values(p, k, chunk=50)
-        assert kids.shape == (p.shape[0], tw.ids[k].shape[0], tw.n_slots)
-        torch.testing.assert_close(kids, tw.step_all_phase(p, k))
-        expect = tw.costs[k][None, :] + teacher.value(kids.reshape(-1, tw.n_slots)).reshape(q.shape)
+        assert kids.shape == (p.shape[0], env.phase_actions[k].shape[0], env.n_slots)
+        torch.testing.assert_close(kids, env.children(p, k))
+        expect = env.phase_costs[k][None, :] + teacher.value(kids.reshape(-1, env.n_slots)).reshape(q.shape)
         torch.testing.assert_close(q, expect)

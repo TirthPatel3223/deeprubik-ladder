@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import numpy as np
 
-from core.gather_engine import bfs_level_sizes, random_walk_states
-from puzzles.maltese_gear.puzzle import PEGGED_CORNER_STICKERS, build_maltese_gear_puzzle
+from deeprubik.algebra.groupoid import group_order
+from deeprubik.algebra.perm_model import build_point_model
+from deeprubik.puzzles.maltese_gear.puzzle import PEGGED_CORNER_STICKERS, build_maltese_gear_puzzle
+from deeprubik.sim.gather import bfs_level_sizes, random_walk_states
 
 PUZZLE = build_maltese_gear_puzzle()
 
@@ -17,7 +19,7 @@ PUZZLE = build_maltese_gear_puzzle()
 # (747 instead of 750), so there are length-8 relations in the Cayley graph.
 EXPECTED_LEVEL_SIZES = [1, 6, 30, 150, 747, 3720, 18528]
 
-# Group order of the position-permutation group on 192 points (scripts/group_order.py).
+# Group order of the position-permutation group on 192 points.
 EXPECTED_GROUP_ORDER = 8822149491672984629738368072295187186839785831786186986120806400000000
 
 
@@ -57,13 +59,5 @@ def test_bfs_level_sizes_match_reference() -> None:
 
 
 def test_group_order_matches_reference() -> None:
-    import sys
-    from pathlib import Path
-
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-    from group_order import point_permutations
-
-    from sympy.combinatorics import Permutation, PermutationGroup
-
-    gens = [Permutation(p) for p in point_permutations(PUZZLE)]
-    assert PermutationGroup(gens).order() == EXPECTED_GROUP_ORDER
+    model = build_point_model(PUZZLE)
+    assert group_order(list(model.gens), model.n) == EXPECTED_GROUP_ORDER

@@ -1,7 +1,7 @@
 // Check the JavaScript Curvy oracle against the Python one, then run the shape stage (masked Q* search) on the
 // acceptance scrambles with onnxruntime-node on the CPU, replaying every solution through the oracle.
 //
-//   python scripts/export_curvy_browser.py          (writes the oracle tables and test vectors)
+//   python -m deeprubik export oracle          (writes the oracle tables and test vectors)
 //   node test_curvy.mjs <onnx dir> [int8|fp32] [threads] [width] [rerank] [n] [restarts]
 //   e.g. node test_curvy.mjs ../../data/qrung/curvy_copter_plus/onnx int8 4 2000 4 50 3
 import { readFileSync } from "node:fs";

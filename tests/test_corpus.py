@@ -10,8 +10,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from core.geometry import compile_geometry, load_geometry
-from scripts.build_corpus import KNOWN_ORDERS, family, group_order
+from deeprubik.algebra.groupoid import group_order
+from deeprubik.algebra.perm_model import build_point_model
+from deeprubik.io.geometry import compile_geometry, load_geometry
+from deeprubik.solvers.corpus import KNOWN_ORDERS, family
 
 TOOL = Path(__file__).resolve().parents[1] / "tools" / "pg_export"
 pytestmark = pytest.mark.skipif(shutil.which("node") is None or not (TOOL / "node_modules" / "cubing").exists(),
@@ -31,7 +33,8 @@ def exported(tmp_path_factory) -> Path:
 @pytest.mark.parametrize("name", ["2x2x2", "3x3x3", "skewb", "pyraminx"])
 def test_exported_puzzles_compile_to_their_published_group_orders(exported, name) -> None:
     compiled = compile_geometry(load_geometry(exported / f"pgd_{name}.json"))
-    assert group_order(compiled.puzzle) == KNOWN_ORDERS[f"pg_{name}"]
+    model = build_point_model(compiled.puzzle)
+    assert group_order(list(model.gens), model.n) == KNOWN_ORDERS[f"pg_{name}"]
 
 
 def test_the_reference_piece_never_moves(exported) -> None:

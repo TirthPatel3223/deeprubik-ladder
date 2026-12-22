@@ -1,0 +1,2 @@
+rem 5x5x5 teacher v2 (2026-12-01): designer rule 5 caps a learned rung on single moves at 2^64 cosets, so the old 2^119 edge rung is split; rungs stop only when solution length AND values/cost have settled (240 min safety cap per rung); acceptance on 50 states scrambled 2,000-5,000 moves (seed 2026). The old ladder is in data/corpus/ladders/pg_5x5x5.v1_edges_2e119.
+python -u scripts/auto.py --geometry data/corpus/pg/pg_5x5x5.json --out data/corpus/ladders/pg_5x5x5 --max-single-move-bits 64 --rung-minutes 240 --accept-n 50 --accept-seed 2026

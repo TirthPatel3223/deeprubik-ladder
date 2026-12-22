@@ -7,11 +7,12 @@ from dataclasses import replace
 import numpy as np
 import torch
 
-from core.coset_table import CosetTable
-from core.davi import DaviConfig, RungValue
-from core.fingerprint import digest, feature_key, puzzle_fingerprint
-from core.ladder import Ladder, RungSpec
-from puzzles.toy.two_face_corners import LADDER
+from deeprubik.ladder.coset_table import CosetTable
+from deeprubik.ladder.ladder import Ladder
+from deeprubik.ladder.specs import RungSpec
+from deeprubik.puzzles.toy.two_face_corners import LADDER
+from deeprubik.utils.fingerprint import digest, feature_key, puzzle_fingerprint
+from tests.small_nets import make_value
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 
@@ -107,7 +108,7 @@ def test_network_trained_for_other_actions_is_set_aside(toy, tmp_path) -> None:
     specs = [RungSpec("twist", [(0, "full")], mode="learned", max_actions=4)]
     ladder = _build(toy, specs, tmp_path)
     rung = ladder.rungs[0]
-    value = RungValue(rung.quotient, DaviConfig(res_dim=16, num_blocks=1), device=DEVICE)
+    value = make_value(rung.quotient, DEVICE, res_dim=16, num_blocks=1)
     value.fingerprint = rung.info["fingerprint"]["actions"]
     value.save(tmp_path / "rung00_twist.pt")
     assert _build(toy, specs, tmp_path).rungs[0].heuristic is not None    # trained for these actions: loaded
