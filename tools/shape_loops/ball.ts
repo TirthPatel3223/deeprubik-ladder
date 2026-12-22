@@ -404,7 +404,8 @@ function read(text: string): number {
   const axis = P.axisNames.findIndex((name) => text.startsWith(name));
   const back = P.anticlockwise !== '' && text.endsWith(P.anticlockwise);
   const name = text.slice(P.axisNames[axis].length, text.length - (back ? P.anticlockwise : P.clockwise).length);
-  const y = P.stopNames.find(([, n]) => n === name)?.[0] ?? Number(name.slice(1));
+  const steps = P.steps?.(axis); // axes of two sorts can have stops of one name
+  const y = P.stopNames.find(([x, n]) => n === name && (!steps || steps.some((z) => Math.abs(z - x) < 6e-3)))?.[0] ?? Number(name.slice(1));
   const id = angles.findIndex((x) => Math.abs((x * 360) / TAU - (back ? y : 360 - y)) < 6e-3);
   if (id < 0) throw new Error(`no such turn: ${text}`);
   return axis * 1000 + id;

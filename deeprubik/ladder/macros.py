@@ -335,6 +335,24 @@ class Pool:
         t = np.take_along_axis(np.take_along_axis(tb, ta, 1), inverse_rows(tb), 1)
         return self.add(self.CONJUGATE, a, b, self.cost[a] + 2 * self.cost[b], t.astype(np.int16))
 
+    def _places(self, first: np.ndarray, turn: np.ndarray, most: int) -> int:
+        """How many places the group of the moves ``turn`` can bring the stickers ``first`` to; ``most`` + 1 if more than that.
+        Ten random elements stand for the group: that they generate less of it is unlikely, and then ``spread`` finds less."""
+        rng, gens = np.random.default_rng(1), []
+        for _ in range(10):
+            g = np.arange(self.ball.n)
+            for m in rng.integers(len(turn), size=40):
+                g = turn[m][g]
+            gens.append(g)
+        weights, new = self.ball.weights, first[None]
+        known = weights[first[0], first[1]].sum(dtype=np.uint64)[None]
+        while len(new) and len(known) <= most:
+            x = np.concatenate([g[new] for g in gens])
+            key, one = np.unique(weights[x[:, 0], x[:, 1]].sum(axis=1, dtype=np.uint64), return_index=True)
+            left = ~np.isin(key, known)
+            new, known = x[one[left]], np.r_[known, key[left]]
+        return min(len(known), most + 1)
+
     def spread(self, row: int, moves: np.ndarray, allowed: np.ndarray, most: int = 3000, seen_most: int = 80_000) -> np.ndarray:
         """The conjugates ``g m g^-1`` of one macro with the cheapest set-up ``g`` for each, ``most`` of those that ``allowed``
         permits (n x n: may the sticker of place q be at place p?). ``conjugate`` tries the words of the ball, few of which move
@@ -351,12 +369,12 @@ class Pool:
         waiting: dict[int, list[tuple[int, int, int]]] = {}      # cost -> (block of states, its first number, turn): states are
         known = weights[first[0], first[1]].sum(dtype=np.uint64)[None]       # only worked out when their cost comes up
         rng = np.random.default_rng(0)
-        base, c = 0, 0
-        while True:
+        base, c, tried, limit = 0, 0, 0, None                    # limit: no more states than this, once it is worth knowing
+        while total < (limit or seen_most):
             for m in range(len(moves)):                          # g becomes: this turn, then g
                 waiting.setdefault(c + int(price[m]), []).append((len(states) - 1, base, m))
             fresh = []
-            while waiting and not fresh and total < seen_most:
+            while waiting and not fresh and total < (limit or seen_most):
                 c = min(waiting)
                 todo = waiting.pop(c)
                 order = rng.permutation(len(todo))
@@ -368,13 +386,18 @@ class Pool:
                     key = weights[x[:, 0], x[:, 1]].sum(axis=1, dtype=np.uint64)
                     _, one = np.unique(key, return_index=True)
                     one = np.sort(one[~np.isin(key[one], known)])[:seen_most - total]
+                    tried += len(x)
+                    if limit is None and tried > max(2_000_000, 20 * total):       # hardly anything new: is anything left?
+                        limit = min(seen_most, self._places(first, turn, seen_most))
+                    if limit is not None and total >= limit:
+                        break
                     if not len(one):
                         continue
                     known = np.r_[known, key[one]]
                     fresh.append(x[one]), parent.append(p[one]), by.append(m[one]), cost.append(np.full(len(one), c))
                     good += (total + np.flatnonzero(allowed[x[one, 0], x[one, 1]].all(axis=1))).tolist()
                     total += len(one)
-                    if total >= seen_most:
+                    if total >= (limit or seen_most):
                         break
             if not fresh:
                 break

@@ -50,6 +50,22 @@ def test_chain_has_the_order_and_the_stabiliser_sympy_finds() -> None:
         assert members(chain, np.asarray(gens, dtype=np.int32)).all()
 
 
+def test_places_counts_where_a_group_can_bring_stickers(toy) -> None:
+    """``Pool.spread`` stops when it has found that many: on a Quantum Cube it went on for hours after the last one."""
+    _, model, _ = toy
+    pool = Pool(WordBall(model.gens, model.move_cost, model.inverse, 2000), find_kinds(images(model), model.visible),
+                model.visible)
+    turn = np.asarray(model.gens, dtype=np.int64)
+    first = np.stack([np.arange(3), np.array([1, 2, 0])])
+    seen = {frozenset(zip(*first.tolist()))}
+    new = list(seen)
+    while new:
+        new = list({frozenset((int(g[a]), int(g[b])) for a, b in x) for x in new for g in turn} - seen)
+        seen.update(new)
+    assert pool._places(first, turn, 10**6) == len(seen) > 100
+    assert pool._places(first, turn, 50) == 51
+
+
 def test_chain_does_not_miss_what_one_of_many_generators_does() -> None:
     """Random products of 3000 even permutations and a single odd one can all be even. Then the order came out half as large, as
     for the one loop of 2876 with a parity of its own on the 3x5x7. The odd one is last in order: no orbit is made with it."""
@@ -319,3 +335,15 @@ def test_the_andromeda_cube_has_the_parities_that_only_more_loops_showed() -> No
     arrangement of 8 corners, 12 edges and three sets of 24. The 288 loops found first gave a fourth of it."""
     order = Chain(images(build_point_model(open_puzzle("lanlan-andromeda-cube").build()))).order
     assert order == math.factorial(8) * 3 ** 8 * math.factorial(12) * 2 ** 12 * math.factorial(24) ** 3 // 24
+
+
+@pytest.mark.parametrize("name, before, now", [
+    ("dayan-shuangfeiyan", 15.252, 51.280), ("mf8-quantum-cube-v1", 35.531, 94.032), ("mf8-quantum-cube-v2", 47.857, 94.333),
+    ("mf8-quantum-cube-v3", 41.422, 102.002), ("cuboid-3x3x5-trio", 23.331, 23.632)])
+def test_the_loops_of_five_puzzles_reach_what_the_first_ones_did_not(name: str, before: float, now: float) -> None:
+    """Their first loops came from an export that lost all turns of an axis, told hidden pieces apart that nobody can, or stopped
+    one turn too early (docs/shared_ladders.md, section 1)."""
+    if not (COLLECTION / f"{name}.npz").exists():
+        pytest.skip("the collection is not here")
+    order = math.log10(Chain(images(build_point_model(open_puzzle(name).build()))).order)
+    assert order == pytest.approx(now, abs=1e-3) and order > before
