@@ -12,7 +12,7 @@ export const puzzle: Puzzle<AndromedaState> = {
   axisNames: AXIS_NAMES,
   neighbours: NEIGHBOURS,
   rotations: CUBE_ROTATIONS,
-  shapes: SHAPES.map((s) => ({ inside: s.inside, cuts: [...s.inside, ...s.outside].map((k) => AXES[k]) })),
+  shapes: SHAPES.map((s) => ({ inside: s.inside, cuts: [...s.inside, ...s.outside] })),
   pieces: PIECES.map((p, piece) => ({ piece, shape: p.shape, home: CUBE_ROTATIONS[p.home] })),
   side: sideOf,
   anyNeighbour: false,

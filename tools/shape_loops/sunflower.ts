@@ -3,7 +3,7 @@ import { adapter } from '@cube/tools/export/engine/adapters/lanlan-sunflower-cub
 import { type Mat3, mat3Vec } from '@cube/src/puzzle/vec';
 import { STRADDLE_TOL } from '@cube/src/sunflower/config';
 import { AXES, AXIS_NAMES, CUBE_ROTATIONS, CUT_SPHERES, NEIGHBOURS, sphereSd } from '@cube/src/sunflower/geometry';
-import { PIECES, SHAPES, SHAPE_CUTS } from '@cube/src/sunflower/pieces';
+import { PIECES, SHAPES } from '@cube/src/sunflower/pieces';
 import { SHAPE_SAMPLES } from '@cube/src/sunflower/samples';
 import { SunflowerModel, SunflowerState } from '@cube/src/sunflower/state';
 import type { Puzzle } from './ball';
@@ -28,7 +28,7 @@ export const puzzle: Puzzle<SunflowerState> = {
   axisNames: AXIS_NAMES,
   neighbours: NEIGHBOURS,
   rotations: CUBE_ROTATIONS,
-  shapes: SHAPES.map((s, i) => ({ inside: s.inside, cuts: SHAPE_CUTS[i], mark: s.name === 'corner-hidden' ? [0.74, 0.74, 0.74] : undefined })),
+  shapes: SHAPES.map((s) => ({ inside: s.inside, cuts: [...s.inside, ...s.outside], mark: s.name === 'corner-hidden' ? [0.74, 0.74, 0.74] : undefined })),
   pieces: PIECES.map((p, piece) => ({ piece, shape: p.shape, home: p.orientation })).filter((p) => p.shape !== 0), // not the core
   side(shape, m, axis) {
     if (straddles(shape, m, axis)) return 'cross';

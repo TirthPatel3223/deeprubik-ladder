@@ -1,7 +1,7 @@
 /**
  * Loops of a puzzle that changes shape: words that leave the solved shape and come back to it.
  *
- *   python tools/shape_loops/run.py sunflower            (or andromeda; writes loops.json beside the puzzle's engine export)
+ *   python tools/shape_loops/run.py lanlan-sunflower-cube   (writes loops.json beside the puzzle's engine export)
  *
  * `loops.gen.ts` of Cube_Modeling tries random pairs of turns on the app's engine, which is slow and meets few loops. But the pieces of
  * the shapes near home stand in few poses, so everything the engine works out per piece (which cuts it straddles, which it is inside
@@ -16,7 +16,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { aligningTurn, rotation } from '@cube/src/curvy/orient';
 import { type Mat3, type Vec3, dot, mat3Mul, mat3Vec } from '@cube/src/puzzle/vec';
-import type { EngineAdapter } from '@cube/tools/export/engine/adapter';
+import type { EngineAdapter, StickerFrame } from '@cube/tools/export/engine/adapter';
 import { puzzle as chosen } from '@puzzle';
 
 export interface Puzzle<S> {
@@ -26,17 +26,24 @@ export interface Puzzle<S> {
   readonly neighbours: readonly (readonly number[])[];
   /** The rotations that keep the solved puzzle, the unit among them. */
   readonly rotations: readonly Mat3[];
-  /** cuts: directions of the axes whose spheres bound the shape. mark: a point that tells its pose, if not all of it is to be told. */
-  readonly shapes: readonly { inside: readonly number[]; cuts: readonly Vec3[]; mark?: Vec3 }[];
+  /** inside, cuts: axes of the spheres it is inside of, and of those that bound it. mark: a point that tells its pose, if not all of it is to be told.
+   * ways: the rotations that leave it as it is, where the spheres do not tell them. */
+  readonly shapes: readonly { inside: readonly number[]; cuts: readonly number[]; mark?: Vec3; ways?: readonly Mat3[] }[];
   readonly pieces: readonly { piece: number; shape: number; home: Mat3 }[];
   side(shape: number, m: Mat3, axis: number): 'in' | 'out' | 'cross';
   /** Does a stop need any neighbouring cut that no turned piece straddles, or one that they line up with? */
   readonly anyNeighbour: boolean;
+  /** Axes that always turn by these angles (degrees) and no others. */
+  readonly steps?: (axis: number) => readonly number[] | undefined;
+  /** Is a cut of the one axis like a cut of the other? Default: all are alike. */
+  readonly alike?: (a: number, b: number) => boolean;
   /** Names of the stops by their angle in degrees; the others are called by the angle. */
   readonly stopNames: readonly (readonly [number, string])[];
   readonly clockwise: string;
   readonly anticlockwise: string;
   solved(): S;
+  /** The stickers by what tells their places, where the adapter tells more than can be known. */
+  told?(state: S): StickerFrame[];
   /** Turn an axis on the app's engine by a stop's angle (anticlockwise, in (-pi, pi)); false if it has no such stop. */
   play(state: S, axis: number, angle: number): boolean;
 }
@@ -110,8 +117,9 @@ function lines(p: number, axis: number): Map<number, number> {
   if (known[axis]) return known[axis]!;
   const out = new Map<number, number>();
   for (const cut of P.shapes[shape].cuts) {
-    const w = mat3Vec(m, cut);
+    const w = mat3Vec(m, AXES[cut]);
     for (const j of P.neighbours[axis]) {
+      if (P.alike && !P.alike(cut, j)) continue;
       if (Math.abs(dot(w, AXES[axis]) - dot(AXES[j], AXES[axis])) > (P.anyNeighbour ? 1e-3 : 1e-7)) continue;
       const turn = aligningTurn(AXES[axis], w, AXES[j]);
       const x = turn ? ((turn.angle % TAU) + TAU) % TAU : 0;
@@ -135,7 +143,7 @@ const rotated = (p: number): Int32Array => (poses[p].rotated ??= Int32Array.from
 const find = (m: Mat3): number => P.rotations.findIndex((c) => c.every((x, i) => Math.abs(x - m[i]) < 1e-9));
 const near = (a: Vec3, b: Vec3): boolean => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 1e-6;
 const axisUnder = P.rotations.map((g) => AXES.map((a) => AXES.findIndex((b) => near(b, mat3Vec(g, a)))));
-const ways = P.shapes.map(({ inside, mark }) => P.rotations.filter((_, g) => {
+const ways = P.shapes.map(({ inside, mark, ways: told }) => told ?? P.rotations.filter((_, g) => {
   return inside.length > 0 && (mark ? find(P.rotations[g]) === find([1, 0, 0, 0, 1, 0, 0, 0, 1]) : inside.every((a) => inside.includes(axisUnder[g][a])));
 }));
 const slots = P.pieces.flatMap(({ piece, shape, home }) => ways[shape].map((way) => ({ piece, shape, way, home: pose(shape, mat3Mul(home, way)) })));
@@ -162,6 +170,11 @@ function turnsOf(s: Uint16Array): { turn: number; moving: number[] }[] {
     const all = P.neighbours[axis].reduce((bits, j) => bits | (1 << j), 0);
     const clear = (at: number[]): number => at.reduce((bits, p) => bits & ~poses[p].straddles, all);
     const now = moving.map((i) => s[i]);
+    const steps = P.steps?.(axis);
+    if (steps) {
+      for (const x of steps) out.push({ turn: axis * 1000 + angleId((x * TAU) / 360), moving });
+      continue;
+    }
     const before = clear(now);
     if (!before) continue; // no stop here for a turn back
     const met = new Map<number, number>();
@@ -314,8 +327,10 @@ for (let depth = 1; depth <= DEPTH + (PART ? 1 : 0); depth++) {
 const engine = P.adapter;
 const SCALE = 10 ** (engine.decimals ?? 4);
 const keys = engine.stickers(P.solved()).map((s) => s.key);
-const frames = (s: State): number[][] => engine.stickers(s).map((t) => [...t.centre, ...t.normal, ...(t.tangent ?? [0, 0, 0])].map((x) => Math.round(x * SCALE) || 0));
+const numbers = (stickers: StickerFrame[], scale = SCALE): number[][] => stickers.map((t) => [...t.centre, ...t.normal, ...(t.tangent ?? [0, 0, 0])].map((x) => Math.round(x * scale) || 0));
+const frames = (s: State): number[][] => numbers(P.told ? P.told(s) : engine.stickers(s));
 const places = frames(P.solved());
+if (new Set(places.map(String)).size !== places.length) throw new Error('two stickers in one place');
 /** Where every slot goes in a state of the solved shape; null if it is another shape. */
 function slotsOf(state: State): number[] | null {
   const to = slots.map(({ piece, shape, way }) => slotAt.get(pose(shape, mat3Mul(state.matrix(piece), way))) ?? -1);
@@ -423,7 +438,10 @@ for (const loop of [...loops.values()].sort((a, b) => a.word.length - b.word.len
     played.set(to.join(), { word: word.map(token), to: stickers, slots: to });
   }
 }
-const all = [...played.values()].sort((a, b) => a.word.length - b.word.length || (a.word.join() < b.word.join() ? -1 : 1));
+// some differ only in how pieces stand that nobody can tell
+const seen = new Set([places.map((_, i) => i).join()]);
+const all = [...played.values()].sort((a, b) => a.word.length - b.word.length || (a.word.join() < b.word.join() ? -1 : 1))
+  .filter(({ to }) => !seen.has(to.join()) && seen.add(to.join()));
 const kinds = new Map<string, number>();
 for (const { word, slots: to } of all) {
   const c = new Map<number, Set<number>>();
@@ -433,6 +451,6 @@ for (const { word, slots: to } of all) {
 }
 for (const [kind, n] of kinds) console.log(`  ${kind}: ${n}`);
 // budget: the importer is to make every loop a move, and with the inverses there are up to twice as many
-writeFileSync(OUT, JSON.stringify({ keys, places: places.map((x) => x.join()), budget: 2 * all.length, depth: DEPTH, shapes: count,
+writeFileSync(OUT, JSON.stringify({ keys, places: numbers(engine.stickers(P.solved()), 1e4).map((x) => x.join()), budget: 2 * all.length, depth: DEPTH, shapes: count,
   loops: all.map(({ word, to }) => ({ word, to })) }));
 said(`${all.length} loops, all played on the engine: ${OUT}`);

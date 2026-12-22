@@ -50,6 +50,15 @@ def test_chain_has_the_order_and_the_stabiliser_sympy_finds() -> None:
         assert members(chain, np.asarray(gens, dtype=np.int32)).all()
 
 
+def test_chain_does_not_miss_what_one_of_many_generators_does() -> None:
+    """Random products of 3000 even permutations and a single odd one can all be even. Then the order came out half as large, as
+    for the one loop of 2876 with a parity of its own on the 3x5x7. The odd one is last in order: no orbit is made with it."""
+    rng, odd = np.random.default_rng(3), np.asarray([7, 6, 5, 4, 3, 2, 0, 1], dtype=np.int32)
+    even = [p for p in (rng.permutation(8).astype(np.int32) for _ in range(6000)) if permutation_sign(p) != permutation_sign(odd)]
+    perms = np.asarray([*even, odd])
+    assert [seed for seed in range(24) if Chain(perms, seed=seed).order != math.factorial(8)] == []
+
+
 def test_lattice_counts_classes() -> None:
     lattice = Lattice(2, [[2, 0], [0, 3]])
     assert lattice.index == 6 and [4, 3] in lattice and [1, 0] not in lattice

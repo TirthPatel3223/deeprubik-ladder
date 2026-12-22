@@ -88,7 +88,11 @@ class Chain:
         self._stack = np.broadcast_to(ident, (k, 1, n)).copy()
         self._rebuild(range(k))
         if len(perms):
-            self._complete(confidence)
+            self._complete(self.gens, confidence)
+            # random products of many generators can all miss what only one or two of them do, such as an odd exchange
+            while not (inside := members(self, perms)).all():
+                missed = perms[int(np.argmin(inside))]
+                self._complete([missed, missed] + [self.random_element() for _ in range(10)], confidence)
 
     def _level(self, p: np.ndarray) -> int:
         """First base point p moves: p belongs to the generators of levels 0 .. that."""
@@ -115,9 +119,10 @@ class Chain:
             t = self.trans[j]
             np.put_along_axis(self._stack[j, :len(t)], t, np.broadcast_to(np.arange(n, dtype=np.int32), t.shape), axis=1)
 
-    def _complete(self, confidence: int) -> None:
+    def _complete(self, perms: Sequence[np.ndarray], confidence: int) -> None:
+        """Add to the chain until ``confidence`` random products of ``perms`` in a row are in it."""
         # product replacement: random elements of the group
-        pool = [g.copy() for g in self.gens]
+        pool = [g.copy() for g in perms]
         while len(pool) < 12:
             pool.append(pool[self.rng.integers(len(pool))].copy())
         acc = np.arange(self.n, dtype=np.int32)
