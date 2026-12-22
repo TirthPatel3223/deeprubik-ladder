@@ -57,6 +57,8 @@ Rules for the rungs:
   about 2^39 and 2^40 on every puzzle. This costs about 6 to 8% in moves and one rung per set of wings;
 - neighbouring rungs that fit one exact table (2^23.6) together are one rung. Nothing is trained for it, so nothing is lost that
   puzzles could share, and the ladder is shorter;
+- kinds that are tied together (each gear of the Maltese sits on its centre) cannot be split and stay one rung, whatever its size;
+- a rung that no macros can complete joins the one before it, if the two fit under 2^80 together (2^64 for the first two);
 - a ladder of more than 300 moves may put its corners or its centres first, if that saves a quarter of the moves.
 
 ## 3. Macros
@@ -74,7 +76,7 @@ A rung needs macros that leave the earlier rungs looking solved. They are looked
 matters because the training states are such walks: a 5x5x5 rung that mixed in 151 actions was never learned, the rungs that trained
 mixed in 7 to 24, and one in 114. So part of a rung's macros is chosen for the places that the others disturb least, and if the
 walks still need more than 40 actions, macros are added that do most to the slowest mode of the walk (an eigenvector of one
-sticker's walk over the places). It also made most solutions shorter: 580 to 502 moves on the 6x6x6.
+sticker's walk over the places). It also made most solutions shorter, by 13% on the 6x6x6.
 
 **Parities are put right early.** On many cubes the last pieces can be left with a parity that only a long word changes: 105 moves
 on the 30 degree mixup, over 1000 on the Elite Skewb, for about half of all states. But the parity is fixed as soon as no later macro
@@ -93,6 +95,15 @@ invisible, or are carried by a *bridge word* that is played before the rung.
 On the puzzles that do not follow this (gears, some skewb mixups, the Maltese) the proof is direct: the macros generate every
 element that keeps the earlier pieces in place, up to exchanges of pieces that look alike.
 
+Those exchanges need care. An earlier rung is done when its pieces *look* right, so two that look alike may have changed places
+unseen. On a puzzle that ties its kinds together this can leave a later kind odd: two wings of the 5x5x5 gear cube, exchanged, leave
+its corners in a position that no macro of the corner rung can solve. The proof counts these exchanges
+(`deeprubik/algebra/exchanges.py`), and that is why wings and corners are one rung there.
+
+The certificate (`python -m deeprubik check`, `deeprubik/ladder/certify.py`) is a second proof that shares little with the first: the
+number of states every rung reaches, multiplied over the rungs, must be exactly the number of states of the puzzle. It is what found
+the error with the exchanges in the first version of the proof above.
+
 `shared.json` beside each design holds the proof of every rung, and `design.log` the search.
 
 ## 5. What is not known
@@ -100,5 +111,7 @@ element that keeps the earlier pieces in place, up to exchanges of pieces that l
 - **Lengths are estimates**, but for tables of up to about 350,000 states, whose average is looked up. They count the macros
   needed to tell the states apart and to put the wrong pieces right, times their mean cost. A trained network prefers cheap
   macros, and may do better; a poorly trained one will do worse.
-- **Nothing was trained.** Mixing and size are inside the range that has trained before, which is no guarantee.
+- **Nothing was trained.** Mixing and size are mostly inside the range that has trained before, which is no guarantee. Outside
+  it: the Sunminx (a rung that mixes in 233 actions), mf8-sun-cube (89), Bagua (61) and Gigaminx (58) in mixing, and the
+  tied rungs of geared-mixup (2^103 states) and the Maltese (2^99.5) in size.
 - A macro counts as one action for the network but costs up to 100 moves on the puzzles with long loops. Those ladders stay long.

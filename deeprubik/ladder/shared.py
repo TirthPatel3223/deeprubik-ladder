@@ -125,6 +125,7 @@ class _Designer:
         self.starts: list[dict[int, list[int]]] = []             # ``done`` as it was before every rung
         self.pending: list[tuple[int, int, Chain, np.ndarray]] = []     # parities that are put right early (see ``settle``)
         self._units: list[dict[int, np.ndarray]] | None = None
+        self.gave_up = False                                     # it has, for this rung, and found none
         self.fetching = False                                    # may ``check`` search for elements that no macro does?
         self.done: dict[int, list[int]] = {}                     # kind -> slots whose pieces are home
         self.kept = np.arange(1, len(self.pool))                 # elements that keep the solved pieces looking solved
@@ -164,6 +165,7 @@ class _Designer:
     # -- a rung ------------------------------------------------------------------------------------------------------
     def rung(self, i: int, plan: RungPlan, mergeable: bool = False) -> SharedRung:
         cfg, pool = self.cfg, self.pool
+        self.gave_up = False
         target: dict[int, list[int]] = {}
         for part in plan.parts:
             target.setdefault(part.kind, []).extend(part.slots)
@@ -192,7 +194,7 @@ class _Designer:
                 if trial is not None and trial[2]:
                     got = min(got, trial, key=lambda g: self.score(plan, g, reps, starts, seen))
         for effort in range(6):
-            self.fetching = effort > 1 and not mergeable
+            self.fetching = effort > 1 and not mergeable and not self.gave_up
             if got is not None or (effort > 1 and mergeable and not self.exact):
                 break
             rows = self.candidates(effort, need)
@@ -721,8 +723,11 @@ class _Designer:
         if not self.exact:
             fine, text = self.covers(np.asarray(rows), points)
             for _ in range(3):
-                r = None if fine or not self.done or not full or not self.fetching else self.fetch(np.asarray(rows), points)
+                if fine or not self.done or not full or not self.fetching or self.gave_up:
+                    break
+                r = self.fetch(np.asarray(rows), points)
                 if r is None:
+                    self.gave_up = True
                     break
                 rows.append(r)
                 have = math.log2(Chain(self.restricted(np.asarray(rows), points)).order)

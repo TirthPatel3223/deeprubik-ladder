@@ -16,7 +16,7 @@ from deeprubik.algebra.schreier import Chain, members
 from deeprubik.algebra.structure import analyse
 from deeprubik.ladder.catalogue import catalogue, rung_type
 from deeprubik.ladder.certify import certify_ladder, goal_means_solved
-from deeprubik.ladder.families import TEMPLATE
+from deeprubik.ladder.families import EXCEPTIONS, TEMPLATE
 from deeprubik.ladder.ladder import Ladder
 from deeprubik.ladder.macros import Pool, WordBall, stabiliser_words
 from deeprubik.ladder.quotient import ActionSet, Quotient
@@ -110,9 +110,10 @@ def test_certificate_agrees_that_a_shared_ladder_is_complete(name: str, request:
 
 def test_puzzle_outside_the_theory_and_the_order_of_the_rungs() -> None:
     model = build_point_model(get_puzzle("davids_gear").build())
-    shared = design_shared(model, analyse(model))
+    shared = best_shared(model, analyse(model), orders=["dear"])
     assert shared.complete and not shared.exact                  # its gears tie kinds together
-    place = [TEMPLATE.index(f) for r in shared.rungs for f in r.plan.families]
+    order = EXCEPTIONS.get(shared.order, TEMPLATE)
+    place = [order.index(f) for r in shared.rungs for f in r.plan.families]
     assert place == sorted(place)
     cfg = SharedConfig()
     assert all(r.plan.bits <= (cfg.macro_bits if i else cfg.first_bits) for i, r in enumerate(shared.rungs))
