@@ -36,6 +36,7 @@ from deeprubik.updaters.walks import mixing_length
 class SharedConfig:
     first_bits: float = 64.0          # most bits of a rung on the puzzle's own moves
     macro_bits: float = 80.0          # most bits of a rung on macros
+    kind_bits: float = 66.5           # a kind of pieces with more is split, in the same way wherever it comes
     table_bits: float = 23.6          # rungs up to this size are solved by an exact table
     actions: int = 160                # macros per rung to start from
     ball: int = 100_000               # words in the ball
@@ -858,7 +859,8 @@ def design_shared(model: PointModel, structure: Structure, normals: np.ndarray |
     d = _Designer(model, structure, normals, cfg, log)
     alone = [float(d.pool.cost[d.pure[k.index][0]]) if len(d.pure.get(k.index, [])) else 1e6 for k in d.kinds]
     alone = {"dear": alone, "cheap": [-x for x in alone], "found": [-k.index for k in d.kinds], "back": [k.index for k in d.kinds]}[order]
-    plans = plan_rungs(d.kinds, d.look, d.names, d.together, cfg.first_bits, cfg.macro_bits, template, alone, cfg.table_bits)
+    plans = plan_rungs(d.kinds, d.look, d.names, d.together, cfg.first_bits, cfg.macro_bits, template, alone, cfg.table_bits,
+                       cfg.kind_bits)
     plan_key = tuple(tuple(sorted((p.kind, tuple(sorted(p.slots))) for p in plan.parts)) for plan in plans)
     if seen is not None:                                         # tried already?
         if plan_key in seen:

@@ -12,6 +12,7 @@ from deeprubik.algebra.perm_model import build_point_model
 from deeprubik.algebra.structure import analyse
 from deeprubik.cli.common import NEGATIVE, OK, Command, UsageError
 from deeprubik.ladder.auto import sticker_normals
+from deeprubik.ladder.catalogue import catalogue
 from deeprubik.ladder.saved import DESIGN_FILE, LadderDesign
 from deeprubik.ladder.shared import ORDERS, best_shared
 from deeprubik.puzzles.collection import collect, sources
@@ -54,6 +55,7 @@ class Shared(Command):
         python -m deeprubik shared
         python -m deeprubik shared 4x4-mixup megaminx-faces --redo
         python -m deeprubik auto 4x4-mixup --ladder shared
+        python -m deeprubik shared --report docs/shared_ladders_catalogue.md
 
     Each design goes to data/auto/<puzzle>/shared_r7, with what is proven about it in shared.json. A puzzle that is done, or that
     another process is at, is left alone: start the command several times to use more cores.
@@ -64,9 +66,16 @@ class Shared(Command):
         ap.add_argument("--orders", nargs="*", default=list(ORDERS), choices=ORDERS, help="orders of the kinds within a family to try")
         ap.add_argument("--out", default=str(DATA / "auto"), help="the folder of the puzzles' folders")
         ap.add_argument("--redo", action="store_true", help="also those that are done")
+        ap.add_argument("--report", metavar="FILE", help="design nothing: write which rungs the puzzles designed so far share")
 
     def run(self, args: argparse.Namespace) -> int:
         names = args.names or sorted(p.stem for p in FOLDER.glob("*.npz") if not p.stem.startswith("pg_"))
+        if args.report:
+            found = [Path(args.out) / name / "shared_r7" / REPORT_FILE for name in names]
+            rows = [json.loads(f.read_text(encoding="utf-8")) for f in found if f.exists()]
+            Path(args.report).write_text(catalogue(rows), encoding="utf-8")
+            print(f"{len(rows)} of {len(names)} puzzles: {args.report}")
+            return OK
         bad = []
         for name in names:
             folder = Path(args.out) / name / "shared_r7"
@@ -81,6 +90,7 @@ class Shared(Command):
                 continue
             try:
                 row = self._design(name, folder, args.orders)
+                (folder / "error.txt").unlink(missing_ok=True)
                 print(f"{name}: {len(row['rungs'])} rungs, about {row['moves']:.0f} moves, "
                       f"{'complete' if row['complete'] else 'NOT PROVEN COMPLETE'}", flush=True)
                 if not row["complete"]:

@@ -135,9 +135,10 @@ class RungPlan:
 
 def plan_rungs(kinds: Sequence[Kind], look: np.ndarray, names: Sequence[str], together: Sequence[int], first_cap: float = 64.0,
                cap: float = 80.0, template: Sequence[str] = TEMPLATE, alone: Sequence[float] | None = None,
-               table: float = 0.0) -> list[RungPlan]:
+               table: float = 0.0, kind_cap: float = 66.5) -> list[RungPlan]:
     """The rungs of one puzzle: family by family in the template's order, the kinds of a family together while they fit in ``cap``
-    bits (``first_cap`` for the first rung, whose actions are the puzzle's own moves), a kind that does not fit split by colour.
+    bits (``first_cap`` for the first rung, whose actions are the puzzle's own moves). A kind of more than ``kind_cap`` bits is split
+    by colour into rungs of its own, wherever it comes: 24 wings are the same two rungs on every puzzle that has them.
 
     ``alone`` is what the cheapest macro costs that moves a kind and nothing else. Within a family the dearest kind goes first, while
     there is still freedom, and the one with cheap macros of its own last.
@@ -157,14 +158,15 @@ def plan_rungs(kinds: Sequence[Kind], look: np.ndarray, names: Sequence[str], to
             if len(group) > 1:                                   # tied kinds stay in one rung whatever they hold
                 parts = [[Part(k.index, list(range(k.n)), placements(k, range(k.n), k.n, looks(k, look))) for k in group]]
             else:
-                parts = [[p] for p in split(group[0], look, limit)]
+                parts = [[p] for p in split(group[0], look, min(limit, kind_cap))]
+                fresh |= len(parts) > 1
             for p in parts:
                 bits = sum(x.bits for x in p)
                 if not fresh and out[-1].bits + bits <= (cap if len(out) > 1 else first_cap):
                     out[-1].parts += p
                 else:
                     out.append(RungPlan(name, list(p)))
-                fresh = False
+                fresh = len(parts) > 1
     out = [r for r in out if r.bits > 1e-9]
     if len(out) > 1 and out[0].family == "spin" and out[0].bits < 4 and out[0].bits + out[1].bits <= first_cap:
         out[1].parts += out.pop(0).parts                         # one or two lone turns are no rung of their own
