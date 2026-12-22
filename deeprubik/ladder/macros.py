@@ -211,6 +211,26 @@ def _kind_hashes(tables, points, visible, weights, looks, places, mask, spoils, 
             spoils[i] |= bit
 
 
+@njit(cache=True)
+def _new_places(block: np.ndarray, turn: np.ndarray, weights: np.ndarray, table: np.ndarray, most: int) -> np.ndarray:
+    """Which states of ``block`` (each a set of pairs of places) the turn brings to one that is not in ``table`` yet, at most
+    ``most``. They are put in: ``table[0]`` has their keys, ``table[1]`` whether there is one."""
+    mask, out, found = table.shape[1] - 1, np.empty(min(most, len(block)), dtype=np.int64), 0
+    for i in range(len(block)):
+        if found >= len(out):
+            break
+        key = np.uint64(0)
+        for j in range(block.shape[2]):
+            key += weights[turn[block[i, 0, j]], turn[block[i, 1, j]]]
+        at = int(key >> np.uint64(20)) & mask
+        while table[1, at] and table[0, at] != key:
+            at = (at + 1) & mask
+        if not table[1, at]:
+            table[0, at], table[1, at], out[found] = key, 1, i
+            found += 1
+    return out[:found]
+
+
 class Pool:
     """Elements with their cheapest known words, kept as recipes: a ball word, or an operation on two earlier elements. ``mask``
     is the set of kinds an element moves and ``spoils`` the set that looks wrong after it (a bit per kind); ``looks`` and
@@ -367,7 +387,8 @@ class Pool:
         cost, parent, by = [np.zeros(1, dtype=np.int64)], [np.array([-1])], [np.array([-1])]
         total, good = 1, []
         waiting: dict[int, list[tuple[int, int, int]]] = {}      # cost -> (block of states, its first number, turn): states are
-        known = weights[first[0], first[1]].sum(dtype=np.uint64)[None]       # only worked out when their cost comes up
+        table = np.zeros((2, 1 << int(seen_most).bit_length() + 1), dtype=np.uint64)    # only worked out when their cost comes up
+        _new_places(states[0], np.arange(n), weights, table, 1)
         rng = np.random.default_rng(0)
         base, c, tried, limit = 0, 0, 0, None                    # limit: no more states than this, once it is worth knowing
         while total < (limit or seen_most):
@@ -378,25 +399,18 @@ class Pool:
                 c = min(waiting)
                 todo = waiting.pop(c)
                 order = rng.permutation(len(todo))
-                size = np.cumsum([len(states[todo[k][0]]) for k in order])
-                for part in np.split(order, np.flatnonzero(np.diff(size // 100_000)) + 1):     # not all in memory at once
-                    x = np.concatenate([turn[todo[k][2]][states[todo[k][0]]].astype(np.int16) for k in part])
-                    p = np.concatenate([todo[k][1] + np.arange(len(states[todo[k][0]])) for k in part])
-                    m = np.concatenate([np.full(len(states[todo[k][0]]), todo[k][2]) for k in part])
-                    key = weights[x[:, 0], x[:, 1]].sum(axis=1, dtype=np.uint64)
-                    _, one = np.unique(key, return_index=True)
-                    one = np.sort(one[~np.isin(key[one], known)])[:seen_most - total]
-                    tried += len(x)
+                for k in order:
+                    block, number, m = todo[k]
+                    one = _new_places(states[block], turn[m], weights, table, (limit or seen_most) - total)
+                    tried += len(states[block])
+                    if len(one):
+                        x = turn[m][states[block][one]].astype(np.int16)
+                        fresh.append(x), parent.append(number + one), by.append(np.full(len(one), m))
+                        cost.append(np.full(len(one), c))
+                        good += (total + np.flatnonzero(allowed[x[:, 0], x[:, 1]].all(axis=1))).tolist()
+                        total += len(one)
                     if limit is None and tried > max(2_000_000, 20 * total):       # hardly anything new: is anything left?
                         limit = min(seen_most, self._places(first, turn, seen_most))
-                    if limit is not None and total >= limit:
-                        break
-                    if not len(one):
-                        continue
-                    known = np.r_[known, key[one]]
-                    fresh.append(x[one]), parent.append(p[one]), by.append(m[one]), cost.append(np.full(len(one), c))
-                    good += (total + np.flatnonzero(allowed[x[one, 0], x[one, 1]].all(axis=1))).tolist()
-                    total += len(one)
                     if total >= (limit or seen_most):
                         break
             if not fresh:
