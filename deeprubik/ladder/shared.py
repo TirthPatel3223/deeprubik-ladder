@@ -1,0 +1,598 @@
+"""Ladders that puzzles share: the same families of piece, in the same order, on every puzzle.
+
+``propose_ladder`` (deeprubik/ladder/design.py) looks for the best ladder of one puzzle, and puzzles with the same pieces come out with
+different rungs. Here the rungs are given by the family template (deeprubik/ladder/families.py) and only their moves are searched for:
+
+1. the puzzle's kinds of piece, their families, and the rungs the template makes of them;
+2. a pool of short words and what comes of them: commutators that move one kind alone, quotients of words that do the same to the
+   pieces already solved, conjugates of both (deeprubik/ladder/macros.py);
+3. for every rung the cheapest macros that keep the earlier rungs looking solved and disturb few of the rung's own pieces;
+4. a proof that they are enough: they generate the core of the rung's pieces (group orders), and the parities and twist sums they
+   leave out are either invisible, impossible, or carried by the rung's bridge words (deeprubik/algebra/parity.py).
+
+A rung keeps earlier pieces *looking* solved: pieces that look alike may change places.
+"""
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from deeprubik.algebra.kinds import Kind, find_kinds, tied
+from deeprubik.algebra.parity import Classes, Lattice
+from deeprubik.algebra.perm_model import PointModel
+from deeprubik.algebra.schreier import Chain, members
+from deeprubik.algebra.structure import Structure
+from deeprubik.ladder.families import TEMPLATE, RungPlan, families, plan_rungs
+from deeprubik.ladder.macros import Pool, WordBall, inverse_rows, pure_macros
+from deeprubik.ladder.specs import RungSpec
+
+
+@dataclass
+class SharedConfig:
+    first_bits: float = 64.0          # most bits of a rung on the puzzle's own moves
+    macro_bits: float = 80.0          # most bits of a rung on macros
+    table_bits: float = 23.6          # rungs up to this size are solved by an exact table
+    actions: int = 160                # macros per rung to start from
+    ball: int = 100_000               # words in the ball
+    ball_bytes: float = 2e8           # and its size at most
+    rare: float = 0.1                 # a class that fewer of a learned rung's macros change than this is left to bridge words
+    tied_bits: float = 4.0
+
+
+@dataclass
+class SharedRung:
+    plan: RungPlan
+    spec: RungSpec
+    mode: str
+    macros: int
+    mean_cost: float
+    support: float
+    moves: float                      # estimated length of its solution
+    complete: bool                    # proven: actions and bridges reach every state the earlier rungs leave
+    proof: str = ""
+
+
+@dataclass
+class SharedLadder:
+    rungs: list[SharedRung]
+    kinds: list[Kind]
+    names: list[str]
+    exact: bool                       # the puzzle's group is all the cores and their classes, so that the proofs hold
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def specs(self) -> list[RungSpec]:
+        return [r.spec for r in self.rungs]
+
+    @property
+    def complete(self) -> bool:
+        return all(r.complete for r in self.rungs)
+
+    @property
+    def moves(self) -> float:
+        return sum(r.moves for r in self.rungs)
+
+
+class _Designer:
+    def __init__(self, model: PointModel, structure: Structure, normals: np.ndarray | None, cfg: SharedConfig, log) -> None:
+        self.model, self.structure, self.cfg, self.log = model, structure, cfg, log
+        self.look = np.asarray(model.visible, dtype=np.int64)
+        self.images = np.argsort(model.gens, axis=1).astype(np.int32)
+        self.kinds = find_kinds(self.images, self.look, normals)
+        self.names, self.together = families(self.kinds, self.look, tied(self.images, self.kinds), cfg.tied_bits)
+        self.classes = Classes(self.images, self.kinds)
+        order = math.log2(Chain(self.images).order)
+        self.exact = abs(self.classes.expected_log2(range(len(self.kinds))) - order) < 1e-4
+        ball = WordBall(model.gens, model.move_cost, model.inverse, min(cfg.ball, int(cfg.ball_bytes / 2 / model.n)))
+        self.pool = Pool(ball, self.kinds, self.look)
+        self.pure = pure_macros(self.pool)
+        self._vectors = np.empty((0, 0), dtype=np.int64)
+        self.price: dict[int, float] = {}                        # moves it takes to put one piece of a finished kind right
+        self.steps: list[tuple[np.ndarray, np.ndarray]] = []     # the places of every rung made, and what it looks at
+        self.done: dict[int, list[int]] = {}                     # kind -> slots whose pieces are home
+        self.kept = np.arange(1, len(self.pool))                 # elements that keep the solved pieces looking solved
+        self.weights = np.random.default_rng(5).integers(1, 2**63, size=(model.n, int(self.look.max()) + 2), dtype=np.uint64)
+
+    # -- what a rung sees --------------------------------------------------------------------------------------------
+    def seen(self, slots: dict[int, list[int]]) -> np.ndarray:
+        """The colour of every sticker, and -1 where only the pieces with homes in ``slots`` are looked at."""
+        out = np.full(self.model.n, -1, dtype=np.int64)
+        for k, s in slots.items():
+            p = self.kinds[k].slots[s].ravel()
+            out[p] = self.look[p]
+        return out
+
+    def points(self, slots: dict[int, list[int]]) -> np.ndarray:
+        return np.sort(np.concatenate([self.kinds[k].slots[s].ravel() for k, s in slots.items()] or [np.empty(0, int)])).astype(int)
+
+    def keeping(self, rows: np.ndarray) -> np.ndarray:
+        """Those of ``rows`` that leave the pieces done so far looking solved."""
+        p = self.points(self.done)
+        if not len(p) or not len(rows):
+            return rows
+        ok = np.ones(len(rows), dtype=bool)
+        for c in range(0, len(rows), 50_000):
+            t = self.pool.tables[rows[c:c + 50_000]][:, p]
+            ok[c:c + 50_000] = (self.look[t] == self.look[p]).all(axis=1)
+        return rows[ok]
+
+    def key(self, rows: np.ndarray, points: np.ndarray, seen: np.ndarray) -> np.ndarray:
+        out = np.zeros(len(rows), dtype=np.uint64)
+        for c in range(0, len(rows), 50_000):
+            t = self.pool.tables[rows[c:c + 50_000]][:, points]
+            out[c:c + 50_000] = self.weights[points, seen[t] + 1].sum(axis=1, dtype=np.uint64)
+        return out
+
+    # -- a rung ------------------------------------------------------------------------------------------------------
+    def rung(self, i: int, plan: RungPlan) -> SharedRung:
+        cfg, pool = self.cfg, self.pool
+        target: dict[int, list[int]] = {}
+        for part in plan.parts:
+            target.setdefault(part.kind, []).extend(part.slots)
+        open_ = {k: [s for s in range(self.kinds[k].n) if s not in set(self.done.get(k, []))] for k in target}
+        self.target, self.open = target, open_
+        seen = self.seen({k: target[k] + self.done.get(k, []) for k in target})
+        ends = {k: sorted(target[k] + self.done.get(k, [])) for k in target}
+        reps = np.concatenate([self.kinds[k].slots[open_[k]].ravel() for k in target])
+        owner = np.concatenate([np.repeat(np.arange(len(open_[k])) + 1000 * j, self.kinds[k].s) for j, k in enumerate(target)])
+        starts = np.flatnonzero(np.r_[True, owner[1:] != owner[:-1]])
+        need = self.needed(target, ends)
+        table = plan.bits <= cfg.table_bits
+        got = partial_got = None
+        if not self.done:
+            rows = self.first_moves()
+            got = self.check(rows, need, table)
+            wrong = self.wrong(rows, reps, starts, seen)
+        for effort in range(5):
+            if got is not None:
+                break
+            rows = self.candidates(effort, need)
+            wrong = self.wrong(rows, reps, starts, seen)
+            use = wrong.any(axis=1)
+            rows, wrong = rows[use], wrong[use]
+            if len(rows):
+                trial = self.choose(rows, wrong, plan, need, table)
+                partial_got = trial if trial is not None else partial_got
+                got = trial if trial is not None and trial[2] else None
+        got = got if got is not None else partial_got
+        if got is None:
+            raise RuntimeError(f"rung {i} ({plan.family}): no macro found that changes it and keeps the earlier rungs")
+        chosen, bridges, complete, proof = got
+        costs = pool.cost[chosen]
+        w = self.wrong(chosen, reps, starts, seen)
+        support = float(w.sum(axis=1)[w.any(axis=1)].mean())
+        moves = self.length(plan, target, costs, support, len(chosen)) + sum(pool.cost[b] for b in bridges) * 0.5
+        name = plan.family + ("" if i == 0 else "") + f"-{i}"
+        spec = RungSpec(name, self.features(target, ends), "table" if table else "learned", action_words=self.words(chosen),
+                        bits=round(plan.bits, 2), bridge_words=[list(map(int, pool.word(b))) for b in bridges] or None)
+        partial = any(len(ends[k]) < self.kinds[k].n for k in ends)
+        if partial:
+            spec.classes = [int(x) for x in np.where(seen >= 0, seen, -1)]
+            spec.features = [(o, "coset") for o, *_ in spec.features]
+        for k in target:
+            self.done[k] = ends[k]
+            self.price[k] = float(costs.mean()) / max(1.0, min(support, 3.0) - 1)
+        self.advance(reps, seen)
+        return SharedRung(plan, spec, spec.mode, len(spec.action_words), float(costs.mean()), support, float(moves), complete, proof)
+
+    def first_moves(self) -> np.ndarray:
+        """The rows of the puzzle's own moves."""
+        key = self.pool.ball.hash(np.asarray(self.model.gens, dtype=np.int16))
+        order = np.argsort(self.pool.key, kind="stable")
+        at = np.minimum(np.searchsorted(self.pool.key[order], key), len(order) - 1)
+        assert (self.pool.key[order][at] == key).all(), "a move of the puzzle is not in the ball"
+        return np.unique(order[at])
+
+    def features(self, target: dict[int, list[int]], ends: dict[int, list[int]]) -> list[tuple]:
+        """The orbit that shows a kind's pieces best (a piece may have stickers in several), as features of the structure."""
+        out = []
+        for k in target:
+            orbits = [int(self.structure.orbit_of_point[o[0]]) for o in self.kinds[k].orbits]
+            slots = self.kinds[k].log2_states
+            best = max(orbits, key=lambda o: (self.structure.feature(o, "full").n_classes, -o))
+            out.append((best, "full"))
+            whole = len({tuple(self.look[r][w].tolist()) for r in self.kinds[k].slots for w in self.kinds[k].turns})
+            if self.structure.feature(best, "full").n_classes < whole and slots > 0:
+                out += [(o, "full") for o in orbits if o != best and self.structure.feature(o, "full").n_classes > 1]
+        return out
+
+    def wrong(self, rows: np.ndarray, points: np.ndarray, starts: np.ndarray, seen: np.ndarray) -> np.ndarray:
+        out = []
+        for c in range(0, len(rows), 50_000):
+            t = self.pool.tables[rows[c:c + 50_000]][:, points]
+            out.append(np.logical_or.reduceat(seen[t] != seen[points][None], starts, axis=1))
+        return np.concatenate(out) if out else np.zeros((0, len(starts)), dtype=bool)
+
+    def candidates(self, effort: int, need: "Need") -> np.ndarray:
+        """Elements that keep what is done; each effort adds dearer ones."""
+        pool, target = self.pool, list(self.target)
+        if effort < 2:
+            done = sum(1 << k for k in self.done if k not in self.target)
+            for k in target:
+                if effort:
+                    pool.isolate(k, done)
+                own = self.keeping(np.flatnonzero(((pool.mask & done) == 0) & ((pool.mask >> k) & 1 == 1)))
+                own = own[np.argsort(pool.cost[own], kind="stable")][:20_000]
+                moved = self.places_moved(own, k)
+                few = [own[np.argsort(pool.cost[own], kind="stable")][:20], own[np.lexsort((pool.cost[own], moved))][:20],
+                       own[np.argsort(pool.cost[own] * np.maximum(moved, 3), kind="stable")][:30]]
+                pure = self.keeping(self.pure.get(k, np.empty(0, int)))
+                own = np.unique(np.concatenate([*few, pure[np.argsort(pool.cost[pure], kind="stable")][:30]]))
+                turns = np.arange(1, min(600 if effort else 200, len(pool.ball)))
+                self.kept = np.r_[self.kept, own, self.keeping(pool.conjugate(own, turns))]
+        elif effort == 2:
+            for k in target:                                     # the lightest macros, from many more places
+                done = sum(1 << j for j in self.done if j not in self.target)
+                own = np.flatnonzero(((pool.mask & done) == 0) & ((pool.mask >> k) & 1 == 1))
+                own = own[np.lexsort((pool.cost[own], self.places_moved(own, k)))][:12]
+                self.kept = np.r_[self.kept, self.keeping(own), self.keeping(pool.conjugate(own, np.arange(1, min(5000, len(pool.ball)))))]
+        elif effort == 3:
+            p = self.points(self.done)
+            rows = np.arange(1, min(20_000, len(pool.ball)))
+            self.kept = np.r_[self.kept, self.keeping(pool.repeat(rows, p))]
+        else:
+            few = self.kept[np.argsort(pool.cost[self.kept], kind="stable")][:150]
+            a, b = np.repeat(few, len(few)), np.tile(few, len(few))
+            t = np.take_along_axis(pool.tables[a], pool.tables[b].astype(np.int64), axis=1)
+            t = np.take_along_axis(pool.tables[a], inverse_rows(pool.tables[b]).astype(np.int64), axis=1)
+            self.kept = np.r_[self.kept, self.keeping(pool.add(Pool.DIVIDE, a, b, pool.cost[a] + pool.cost[b], t))]
+        self.kept = np.unique(self.kept)
+        return self.kept[np.argsort(pool.cost[self.kept], kind="stable")][:400_000]
+
+    def places_moved(self, rows: np.ndarray, k: int) -> np.ndarray:
+        p = self.kinds[k].slots[:, 0]
+        return (self.pool.tables[rows][:, p] != p).sum(axis=1)
+
+    def advance(self, points: np.ndarray, seen: np.ndarray) -> None:
+        """The elements that keep the rung just made too: old ones that do, and quotients of two that do the same to it. The same for
+        every earlier rung in its place: elements that keep all but that one, and do the same to it."""
+        pool = self.pool
+        pairs = int(min(40_000, self.cfg.ball_bytes / 4 / self.model.n))
+        self.steps.append((np.sort(points), seen))
+        new = []
+        ball = np.arange(len(pool.ball))
+        p = self.points(self.done)
+        new.append(pool.agree([], rows=ball, key=self.key(ball, p, self.look), max_pairs=pairs))
+        if len(self.steps) > 1:
+            rows = np.arange(1, len(pool))
+            bad = np.asarray([self.changed(rows, q, s) for q, s in self.steps])           # (rungs, rows)
+            for j, (q, s) in enumerate(self.steps):
+                old = rows[~np.delete(bad, j, axis=0).any(axis=0)]
+                old = old[np.argsort(pool.cost[old], kind="stable")][:60_000]
+                if len(old) > 1:
+                    new.append(pool.agree([], rows=old, key=self.key(old, q, s), max_pairs=pairs))
+        everything = np.arange(1, len(pool))
+        self.kept = self.keeping(everything)
+
+    def changed(self, rows: np.ndarray, points: np.ndarray, seen: np.ndarray) -> np.ndarray:
+        out = np.zeros(len(rows), dtype=bool)
+        for c in range(0, len(rows), 50_000):
+            out[c:c + 50_000] = (seen[self.pool.tables[rows[c:c + 50_000]][:, points]] != seen[points]).any(axis=1)
+        return out
+
+    # -- are they enough ---------------------------------------------------------------------------------------------
+    def needed(self, target: dict[int, list[int]], ends: dict[int, list[int]]) -> "Need":
+        """The classes the earlier rungs leave on the rung's kinds, with those nobody can see."""
+        rung = list(target)
+        before = {k: self.classes.kinds[k].hidden(self.look, s) for k, s in self.done.items()}
+        for k, s in self.done.items():                           # a part that is not placed yet hides everything it does
+            if len(s) < self.kinds[k].n and k not in rung:
+                before[k] = before[k] + self.free(k, s)
+        now = {}
+        for k in rung:
+            now[k] = self.classes.kinds[k].hidden(self.look, ends[k])
+            if len(ends[k]) < self.kinds[k].n:
+                now[k] = now[k] + self.free(k, ends[k])
+        solved = [k for k in self.done if k not in rung]
+        left = self.classes.left_by(solved, rung, {**before, **now})
+        core = sum(self.classes.kinds[k].core_log2(len(self.open[k])) for k in rung)
+        return Need(rung, left, self.classes.relations(rung), self.classes.relations(rung, now), core)
+
+    def free(self, k: int, placed: Sequence[int]) -> list[list[int]]:
+        """Classes of what the pieces of a kind that are not looked at yet can do unseen."""
+        kc, rest = self.classes.kinds[k], self.kinds[k].n - len(set(placed))
+        out = [[0] + v for v in kc.vector.tolist() if any(v)] if rest else []
+        return out + ([[1] + [0] * (kc.width - 1)] if rest > 1 else [])
+
+    def class_of(self, row: int, rung: Sequence[int]) -> tuple[int, ...]:
+        return tuple(self.classes.of(np.argsort(self.pool.tables[row]), rung))
+
+    def restricted(self, rows: np.ndarray, points: np.ndarray) -> np.ndarray:
+        """Elements as permutations (image form) of the rung's open places."""
+        at = np.full(self.model.n, -1, dtype=np.int64)
+        at[points] = np.arange(len(points))
+        return np.argsort(at[self.pool.tables[rows][:, points]], axis=1).astype(np.int32)
+
+    def least(self, points: np.ndarray) -> float:
+        """log2 of what the elements that hold every earlier piece in its place do on the rung's open places: its actions must do this
+        at least."""
+        def order(p: np.ndarray) -> float:
+            at = np.full(self.model.n, -1, dtype=np.int64)
+            at[p] = np.arange(len(p))
+            return math.log2(Chain(at[self.images[:, p]].astype(np.int32)).order) if len(p) else 0.0
+
+        kinds = {k: range(self.kinds[k].n) for k in self.done}
+        before = self.points({k: list(s) for k, s in kinds.items() if k not in self.target})
+        whole = np.sort(np.concatenate([before, *[self.kinds[k].points for k in self.target]]))
+        return order(whole) - order(before) if not any(k in self.done for k in self.target) else 0.0
+
+    def check(self, rows: np.ndarray, need: "Need", table: bool, more: np.ndarray | None = None):
+        """Grow ``rows`` with elements of ``more`` until they generate the core and, with bridge words, all classes that are left."""
+        pool, points = self.pool, self.points(self.open)
+        more = np.empty(0, dtype=np.int64) if more is None else more[~np.isin(more, rows)]
+        rows, dropped = list(rows), []
+        class_of = {}
+
+        def cls(r: int) -> tuple[int, ...]:
+            if r not in class_of:
+                class_of[r] = self.class_of(r, need.rung)
+            return class_of[r]
+
+        if not table and self.done and self.exact:               # classes that hardly any macro changes go to the bridge words
+            base = Lattice(need.width, need.relations)
+            odd = [r for r in rows if cls(r) not in base]
+            if 0 < len(odd) < self.cfg.rare * len(rows):
+                rows, dropped = [r for r in rows if r not in set(odd)], odd
+        full = False
+        rng = np.random.default_rng(0)
+        for _ in range(40):
+            chain = Chain(self.restricted(np.asarray(rows), points))
+            have = math.log2(chain.order)
+            if self.exact:
+                want = need.core + need.log2_classes([cls(r) for r in rows])
+                # a kind that is partly placed may do more on its open places than its classes say (a swap among placed look-alikes)
+                full = have > want - 1e-4
+            else:
+                want = math.nan
+                full = len(more) == 0 or bool(members(chain, self.restricted(more[:3000], points)).all())
+            if full or not len(more):
+                break
+            pick = more[:6000]
+            out = pick[~members(chain, self.restricted(pick, points))]
+            if self.exact and not table and self.done:           # only what does not bring a rare class back
+                mine = Lattice(need.width, need.relations + [list(cls(r)) for r in rows])
+                same = np.asarray([r for r in out[:400] if cls(r) in mine], dtype=np.int64)
+                out = same if len(same) else out
+            if not len(out):
+                more = more[6000:]
+                continue
+            rows += out[:4].tolist() + (rng.choice(out[4:], min(6, len(out) - 4), replace=False).tolist() if len(out) > 4 else [])
+            more = more[~np.isin(more, rows)]
+        if not self.exact:
+            least = self.least(points)
+            return np.asarray(rows), [], full and have > least - 1e-4, \
+                f"2^{have:.1f} on the rung's places, at least 2^{least:.1f} needed (a count, not a proof)"
+        if not full:
+            return np.asarray(rows), [], False, f"2^{have:.2f} of 2^{want:.2f} on the rung's places"
+        have_classes = Lattice(need.width, need.hidden + [list(cls(r)) for r in rows])
+        bridges: list[int] = []
+        gap = have_classes.index // need.left.index
+        if gap > 1:
+            for r in [*sorted(dropped, key=lambda r: pool.cost[r]), *more[:20_000].tolist()]:
+                if cls(r) not in have_classes:
+                    (rows if table else bridges).append(r)
+                    have_classes.add(list(cls(r)))
+                    if have_classes.index == need.left.index:
+                        break
+            while have_classes.index > need.left.index:
+                r = self.bridge(need, have_classes)
+                if r is None:
+                    break
+                (rows if table else bridges).append(r)
+                have_classes.add(list(cls(r)))
+        left = have_classes.index // need.left.index
+        proof = f"core 2^{need.core:.1f} generated; classes to bridge {gap}" + (f", {left} not reached" if left > 1 else "")
+        return np.asarray(rows), bridges, left == 1, proof
+
+    def vectors(self) -> np.ndarray:
+        """The class of every element of the pool, on all kinds: from the moves for a word, from its parts for the others."""
+        pool = self.pool
+        gens = np.asarray(self.classes.vectors, dtype=np.int64)
+        done = len(self._vectors)
+        if not done:
+            ball = pool.ball
+            out = np.zeros((len(ball), gens.shape[1]), dtype=np.int64)
+            for i in np.argsort(ball.cost[:len(ball)], kind="stable"):
+                w = ball.word(int(i))
+                out[i] = gens[list(w)].sum(axis=0) if w else 0
+            self._vectors, done = out % 5040, len(ball)
+        out = np.concatenate([self._vectors, np.zeros((len(pool) - done, gens.shape[1]), dtype=np.int64)])
+        while done < len(pool):                                  # a batch refers to rows before it only
+            a, b, op = pool.a[done:], pool.b[done:], pool.op[done:]
+            second = np.where(op == Pool.REPEAT, -1, b)
+            late = np.flatnonzero((a >= done) | (second >= done))
+            end = done + (int(late[0]) if len(late) else len(a))
+            r = slice(done, end)
+            a, b, op = pool.a[r], pool.b[r], pool.op[r][:, None]
+            va, vb = out[a], out[np.where(pool.op[r] == Pool.REPEAT, 0, b)]
+            out[r] = np.select([op == Pool.DIVIDE, op == Pool.COMMUTE, op == Pool.CONJUGATE, op == Pool.REPEAT, op == Pool.FOLLOW],
+                               [va - vb, 0 * va, va, va * b[:, None], va + vb]) % 5040
+            done = end
+        self._vectors = out
+        return out
+
+    def bridge(self, need: "Need", have: Lattice, tries: int = 10) -> int | None:
+        """An element of a class outside ``have`` that keeps the earlier rungs: an element of such a class, and then the earlier pieces
+        put back as the ladder would. It exists whenever the class is one the earlier rungs leave."""
+        pool = self.pool
+        solved = [k for k in self.done if k not in need.rung]
+        both = solved + need.rung
+        head = sum(self.classes.kinds[k].width for k in solved)
+        before = {k: self.classes.kinds[k].hidden(self.look, s) + (self.free(k, s) if len(s) < self.kinds[k].n else [])
+                  for k, s in self.done.items()}
+        quiet = Lattice(head, self.classes.relations(solved, {k: before[k] for k in solved}))
+        columns = [c for k in both for c in range(self.classes.start[k], self.classes.start[k + 1])]
+        names, which = np.unique(self.vectors()[:, columns], axis=0, return_inverse=True)
+        good = np.asarray([v[:head].tolist() in quiet and v[head:].tolist() not in have for v in names])
+        rows = np.flatnonzero(good[which.ravel()])
+        if not len(rows):
+            return None
+        still = Lattice(quiet.width + have.width, [r + [0] * have.width for r in quiet.rows.values()] +
+                        [[0] * quiet.width + r for r in have.rows.values()])
+        calm = np.asarray([v.tolist() in still for v in names])[which.ravel()]     # what does not change the class back
+        rows = rows[np.argsort(pool.cost[rows] + self.repair(rows), kind="stable")]
+        found = None
+        for r in rows[:tries]:
+            fixed = self.put_back(int(r), calm)
+            if fixed is None or not len(self.keeping(np.array([fixed]))) or list(self.class_of(fixed, need.rung)) in have:
+                continue
+            if found is None or pool.cost[fixed] < pool.cost[found]:
+                found = fixed
+        return found
+
+    def repair(self, rows: np.ndarray, kinds: Sequence[int] | None = None) -> np.ndarray:
+        """About how many moves it takes to put the finished pieces back that each element disturbs."""
+        out = np.zeros(len(rows))
+        for k in self.done if kinds is None else kinds:
+            p = self.kinds[k].slots[self.done[k]]
+            for c in range(0, len(rows), 50_000):
+                t = self.pool.tables[rows[c:c + 50_000]][:, p]
+                out[c:c + 50_000] += self.price[k] * (self.look[t] != self.look[p]).any(axis=2).sum(axis=1)
+        return out
+
+    def put_back(self, row: int, calm: np.ndarray, beam: int = 24, most: int = 4000) -> int | None:
+        """The element followed by macros that bring the pieces done so far back, kind by kind in the ladder's order: a macro may
+        disturb the kinds that are put back after its own. ``calm``: which elements may be used."""
+        pool, order = self.pool, list(self.done)
+        for i, k in enumerate(order):
+            p = self.kinds[k].slots[self.done[k]]                # (m, s)
+            if (self.look[pool.tables[row][p]] == self.look[p]).all():
+                continue
+            earlier = sum(1 << j for j in order[:i])
+            macros = np.flatnonzero(calm & ((pool.mask[:len(calm)] & earlier) == 0) & ((pool.mask[:len(calm)] >> k) & 1 == 1))
+            if not len(macros):
+                return None
+            macros = macros[np.argsort(pool.cost[macros], kind="stable")][:100_000]
+            price = pool.cost[macros] + self.repair(macros, order[i + 1:])
+            best = np.argsort(price, kind="stable")
+            _, first = np.unique(pool.places[macros[best], k], return_index=True)     # the cheapest of those that do the same to it
+            best = best[np.sort(first)][:most]
+            macros, price = macros[best], price[best]
+            points = self.kinds[k].points
+            at = np.full(self.model.n, -1)
+            at[points] = np.arange(len(points))
+            q, look = at[p], self.look[points]
+            tables = at[pool.tables[macros][:, points]]
+            worth = max(1.5 * float(np.median(price)), self.price[k])
+            states, answer = [(0.0, at[pool.tables[row][points]], ())], None
+            for _ in range(2 * len(p) + 2):
+                ready = [s for s in states if (look[s[1]][q] == look[q]).all()]
+                if ready:
+                    answer = min(ready, key=lambda s: s[0])
+                    break
+                options = []
+                for j, (c, t, _) in enumerate(states):
+                    after = look[t[tables[:, q.ravel()]]].reshape(len(tables), *q.shape)
+                    bad = (after != look[q][None]).any(axis=2).sum(axis=1)
+                    total = c + price + worth * bad
+                    options += [(float(total[m]), j, int(m)) for m in np.argsort(total, kind="stable")[:beam]]
+                new, seen = [], set()
+                for _, j, m in sorted(options):
+                    c, t, path = states[j]
+                    u = t[tables[m]]
+                    if u.tobytes() not in seen:
+                        seen.add(u.tobytes())
+                        new.append((c + float(price[m]), u, path + (int(macros[m]),)))
+                    if len(new) == beam:
+                        break
+                states = new
+            if answer is None:
+                return None
+            for m in answer[2]:
+                row = pool.follow(row, m)
+        return row
+
+    def choose(self, rows: np.ndarray, wrong: np.ndarray, plan: RungPlan, need: "Need", table: bool):
+        """The cheapest macros under the cap on disturbed places that promises the shortest solutions."""
+        cost, d = self.pool.cost[rows], wrong.sum(axis=1)
+        n, best = wrong.shape[1], None
+        reach = wrong.any(axis=0)
+        for cap in sorted({3, 6, max(8, n // 3), n}):
+            q = np.flatnonzero(d <= cap)
+            if not len(q):
+                continue
+            q = q[np.lexsort((d[q], cost[q]))]
+            pick = q[:self.cfg.actions]
+            lack = np.flatnonzero(reach & ~wrong[pick].any(axis=0))
+            extra = [q[np.argmax(wrong[q, p])] for p in lack if wrong[q, p].any()]
+            if len(extra) < len(lack):
+                continue
+            pick = np.unique(np.r_[pick, extra]).astype(int)
+            est = self.length(plan, self.target, cost[pick], float(d[pick].mean()), len(pick))
+            if best is None or est < best[0]:
+                best = (est, pick, q)
+        if best is None:
+            return None
+        order = np.r_[best[2], np.setdiff1d(np.arange(len(rows)), best[2])]
+        return self.check(rows[best[1]], need, table, rows[order])
+
+    def length(self, plan: RungPlan, target: dict[int, list[int]], costs: np.ndarray, support: float, actions: int) -> float:
+        """Estimated moves of the rung's solution: enough macros to tell the states apart, and to put the wrong pieces right."""
+        places = wrong = 0.0
+        for k, homes in target.items():
+            kind = self.kinds[k]
+            shown = [tuple(self.look[kind.slots[h]].tolist()) for h in homes]
+            count: dict[tuple, int] = {}
+            for s in shown:
+                count[s] = count.get(s, 0) + 1
+            n = max(1, len(self.open[k]))
+            wrong += sum(1 - count[s] / (n * kind.visible_turns) for s in shown)
+            places += n
+        steps = 1.3 * plan.bits / math.log2(max(4, actions))
+        if support < places / 2:
+            steps = max(steps, 1.3 * wrong / max(1.7, support - 1))
+        return steps * float(costs.mean())
+
+    def words(self, rows: Sequence[int]) -> list[list[int]]:
+        """The words of the elements and of their inverses, one for each."""
+        out, seen = [], set()
+        for r in sorted(rows, key=lambda r: self.pool.cost[r]):
+            w = self.pool.word(r)
+            for x in (w, self.pool.ball.back(w)):
+                key = self.model.compile(x).tobytes()
+                if key not in seen:
+                    seen.add(key)
+                    out.append([int(m) for m in x])
+        return out
+
+
+@dataclass
+class Need:
+    """What a rung's actions have to generate."""
+    rung: list[int]
+    left: Lattice                     # the classes the earlier rungs leave, with the invisible ones
+    relations: list[list[int]]
+    hidden: list[list[int]]           # the relations and the invisible classes
+    core: float
+
+    @property
+    def width(self) -> int:
+        return self.left.width
+
+    def log2_classes(self, vectors: Sequence[Sequence[int]]) -> float:
+        whole = Lattice(self.width, self.relations).index
+        return math.log2(whole // Lattice(self.width, self.relations + [list(v) for v in vectors]).index)
+
+
+def design_shared(model: PointModel, structure: Structure, normals: np.ndarray | None = None, cfg: SharedConfig | None = None,
+                  log: Callable[[str], None] | None = None, order: str = "dear",
+                  template: Sequence[str] = TEMPLATE) -> SharedLadder:
+    """The template's ladder for one puzzle. ``normals`` say which way every sticker's place faces (None: colours stand in).
+    ``order`` of the kinds within a family: those that are dear to move alone first ("dear"), last ("cheap"), or as found."""
+    cfg, log = cfg or SharedConfig(), log or (lambda text: None)
+    d = _Designer(model, structure, normals, cfg, log)
+    alone = [float(d.pool.cost[d.pure[k.index][0]]) if len(d.pure.get(k.index, [])) else 99.0 for k in d.kinds]
+    alone = {"dear": alone, "cheap": [-x for x in alone], "found": [-k.index for k in d.kinds], "back": [k.index for k in d.kinds]}[order]
+    plans = plan_rungs(d.kinds, d.look, d.names, d.together, cfg.first_bits, cfg.macro_bits, template, alone)
+    log(f"{len(d.kinds)} kinds of piece, {len(plans)} rungs; the group is {'' if d.exact else 'NOT '}all cores and their classes")
+    out = SharedLadder([], d.kinds, d.names, d.exact)
+    for i, plan in enumerate(plans):
+        r = d.rung(i, plan)
+        out.rungs.append(r)
+        log(f"rung {i} {plan.family:8s} {'+'.join(map(str, sorted({p.kind for p in plan.parts})))[:12]:5s} {plan.bits:6.1f} bits {r.mode:7s} {r.macros:3d} actions of {r.mean_cost:5.1f} moves, "
+            f"{r.support:4.1f} places, about {r.moves:4.0f} moves, {len(r.spec.bridge_words or [])} bridges; "
+            f"{'complete' if r.complete else 'GAP'}: {r.proof}")
+    return out

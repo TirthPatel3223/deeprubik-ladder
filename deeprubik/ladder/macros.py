@@ -214,7 +214,7 @@ class Pool:
     the set of kinds an element moves and ``spoils`` the set that looks wrong after it (a bit per kind); ``looks`` and ``places``
     are the hashes per kind that ``agree`` adds up."""
 
-    WORD, DIVIDE, COMMUTE, CONJUGATE = range(4)                  # a | a b^-1 | a b a^-1 b^-1 | b a b^-1
+    WORD, DIVIDE, COMMUTE, CONJUGATE, REPEAT, FOLLOW = range(6)  # a | a b^-1 | a b a^-1 b^-1 | b a b^-1 | a, b times | a b
 
     def __init__(self, ball: WordBall, kinds: Sequence[Kind], visible: np.ndarray) -> None:
         self.ball, self.kinds, self.visible = ball, list(kinds), np.asarray(visible, dtype=np.int64)
@@ -269,9 +269,13 @@ class Pool:
         i, op = int(i), int(self.op[i])
         if op == self.WORD:
             return self.ball.word(int(self.a[i]))
+        if op == self.REPEAT:
+            return self.word(self.a[i]) * int(self.b[i])
         a, b, back = self.word(self.a[i]), self.word(self.b[i]), self.ball.back
         if op == self.DIVIDE:
             return a + back(b)
+        if op == self.FOLLOW:
+            return a + b
         if op == self.COMMUTE:
             return a + b + back(a) + back(b)
         return b + a + back(b)
@@ -326,11 +330,13 @@ class Pool:
         return self.add(self.CONJUGATE, a, b, self.cost[a] + 2 * self.cost[b], t.astype(np.int16))
 
     def agree(self, fixed: Sequence[int], rows: np.ndarray | None = None, pure: bool = False, max_pairs: int = 200_000,
-              partners: int = 6) -> np.ndarray:
+              partners: int = 6, key: np.ndarray | None = None) -> np.ndarray:
         """Elements that keep the kinds ``fixed`` looking solved (``pure``: every piece in its place): each element of ``rows``
-        divided by the ``partners`` cheapest that do the same to those kinds."""
+        divided by the ``partners`` cheapest that do the same to those kinds. ``key``: what each of the rows does, when it is not
+        a matter of whole kinds."""
         rows = np.arange(len(self.ball)) if rows is None else rows
-        key = (self.places if pure else self.looks)[rows][:, list(fixed)].sum(axis=1)
+        if key is None:
+            key = (self.places if pure else self.looks)[rows][:, list(fixed)].sum(axis=1)
         cost = self.cost[rows]
         order = np.lexsort((cost, key))
         first, size = _runs(key[order])
@@ -347,6 +353,56 @@ class Pool:
             a, b, cost = a[keep], b[keep], cost[keep]
         t = np.take_along_axis(self.tables[a], inverse_rows(self.tables[b]).astype(np.int64), axis=1)
         return self.add(self.DIVIDE, a, b, cost, t)
+
+    def isolate(self, kind: int, against: int | None = None, rounds: int = 4, per_mask: int = 6, max_new: int = 20_000) -> np.ndarray:
+        """Elements that move a kind and none of the kinds in the bit set ``against`` (all others when None), from commutators of
+        elements that have only few of those in common: a commutator moves no kind that one of its two parts leaves in place."""
+        bit = 1 << kind
+        against = ((1 << len(self.kinds)) - 1 if against is None else against) & ~bit
+        for _ in range(rounds):
+            rows = np.flatnonzero(self.mask & bit)
+            rows = rows[np.lexsort((self.cost[rows], self.mask[rows] & against))]
+            first, size = _runs(self.mask[rows] & against)
+            rank = np.arange(len(rows)) - np.repeat(first, size)
+            rows = rows[rank < per_mask * 4]
+            if ((self.mask[rows] & against) == 0).sum() >= per_mask * 4:
+                break
+            weight = np.array([bin(int(x)).count("1") for x in self.mask[rows] & against])
+            rows = rows[np.lexsort((self.cost[rows], weight))][:1500]
+            i, j = np.triu_indices(len(rows), 1)
+            a, b = rows[i], rows[j]
+            both = self.mask[a] & self.mask[b] & against
+            names, inverse = np.unique(both, return_inverse=True)
+            common = np.array([bin(int(x)).count("1") for x in names])[inverse]
+            order = np.lexsort((self.cost[a] + self.cost[b], common))[:max_new]
+            a, b = a[order], b[order]
+            ta, tb = self.tables[a].astype(np.int64), self.tables[b].astype(np.int64)
+            t = np.take_along_axis(np.take_along_axis(np.take_along_axis(ta, tb, 1), inverse_rows(ta), 1), inverse_rows(tb), 1)
+            if not len(self.add(self.COMMUTE, a, b, 2 * (self.cost[a] + self.cost[b]), t.astype(np.int16))):
+                break
+        return np.flatnonzero(((self.mask & against) == 0) & ((self.mask & bit) != 0))
+
+    def follow(self, a: int, b: int) -> int:
+        """The row of ``a`` then ``b``, added whether or not it is known."""
+        t = self.tables[a][self.tables[b].astype(np.int64)][None]
+        rows = self.add(self.FOLLOW, np.array([a]), np.array([b]), np.array([self.cost[a] + self.cost[b]]), t)
+        return int(rows[0]) if len(rows) else int(np.flatnonzero(self.key == self.ball.hash(t)[0])[-1])
+
+    def repeat(self, rows: np.ndarray, points: np.ndarray, most: int = 60, keep: int = 4000) -> np.ndarray:
+        """Each element repeated until every sticker of ``points`` is home again, where that leaves something else moved."""
+        t = self.tables[rows].astype(np.int64)
+        now, live, found = t.copy(), np.arange(len(rows)), []
+        for times in range(2, most + 1):
+            now = np.take_along_axis(now, t[live], axis=1)
+            home = (now[:, points] == points).all(axis=1)
+            moved = (now[home] != np.arange(t.shape[1])).any(axis=1)
+            found.append((rows[live[home][moved]], np.full(int(moved.sum()), times), now[home][moved].astype(np.int16)))
+            live, now = live[~home], now[~home]
+            if not len(live):
+                break
+        a, times = np.concatenate([f[0] for f in found]), np.concatenate([f[1] for f in found])
+        order = np.argsort(self.cost[a] * times, kind="stable")[:keep]
+        return self.add(self.REPEAT, a[order], times[order], (self.cost[a] * times)[order], np.concatenate([f[2] for f in found])[order])
 
     # -- reading it --------------------------------------------------------------------------------------------------
     def wrong(self, rows: np.ndarray, kind: int) -> np.ndarray:
