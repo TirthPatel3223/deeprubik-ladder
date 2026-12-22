@@ -24,7 +24,6 @@ import math
 import os
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -34,52 +33,15 @@ from deeprubik.algebra.schreier import Chain, members
 from deeprubik.io.engine import load_engine, read_header
 from deeprubik.puzzles.registry import PUZZLES, open_puzzle
 from deeprubik.puzzles.whole_turns import lock
+from deeprubik.puzzles.solved_shape import FOLDER, SolvedShape
 from deeprubik.sim.gather import GatherPuzzle
 from deeprubik.sim.partial import PartialPuzzle
 from deeprubik.utils.paths import CORPUS, DATA, ROOT
-
-FOLDER = DATA / "collection"
-VERSION = 1
 
 
 def exports_folder() -> Path:
     """Where Cube_Modeling keeps its engine exports: beside this project, or ``CUBE_MODELING_EXPORTS``."""
     return Path(os.environ.get("CUBE_MODELING_EXPORTS", ROOT.parent / "Cube_Modeling/tools/export/out/engine"))
-
-
-@dataclass
-class SolvedShape:
-    id: str
-    title: str
-    app: str
-    route: str                                       # group, graph, ball, model or corpus
-    puzzle: GatherPuzzle
-    frames: np.ndarray | None = None                 # (D, 6)
-    words: list[tuple[str, ...]] | None = None       # physical moves of every move; None: the moves are physical
-    report: dict = field(default_factory=dict)
-
-    def save(self, path: Path) -> None:
-        p = self.puzzle
-        path.parent.mkdir(parents=True, exist_ok=True)
-        meta = {"version": VERSION, "id": self.id, "title": self.title, "app": self.app, "route": self.route, "name": p.name,
-                "moves": list(p.move_names), "words": self.words, "report": self.report}
-        cost = np.ones(p.num_moves, dtype=np.int64) if p.cost is None else np.asarray(p.cost)
-        tmp = path.with_suffix(".tmp.npz")
-        np.savez_compressed(tmp, idx=p.idx, add=p.add, modulus=p.modulus, goal=p.goal, inverse=p.inverse, cost=cost,
-                            unit=np.array(p.cost is None), frames=np.empty((0, 6)) if self.frames is None else self.frames,
-                            meta=np.array(json.dumps(meta)))
-        tmp.replace(path)
-
-    @classmethod
-    def load(cls, path: str | Path) -> SolvedShape:
-        with np.load(path, allow_pickle=False) as z:
-            meta = json.loads(str(z["meta"]))
-            puzzle = GatherPuzzle(name=meta["name"], move_names=tuple(meta["moves"]), idx=z["idx"].astype(np.intp),
-                                  add=z["add"], modulus=z["modulus"], goal=z["goal"], inverse=z["inverse"].astype(np.intp),
-                                  cost=None if bool(z["unit"]) else z["cost"])
-            frames = z["frames"] if len(z["frames"]) else None
-        words = None if meta["words"] is None else [tuple(w) for w in meta["words"]]
-        return cls(meta["id"], meta["title"], meta["app"], meta["route"], puzzle, frames, words, meta["report"])
 
 
 # -- one goal --------------------------------------------------------------------------------------------------------

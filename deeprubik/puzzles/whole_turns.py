@@ -5,7 +5,8 @@ rotation is an element of the group, the rotated solved state is a second goal. 
 it is followed by the rotation that brings it back, which in the hand means turning the rest of the puzzle the other way.
 
 Exact: a rotation is looked up in the group, and a piece is locked only if every place the moves can bring it to is reached by
-exactly one of the rotations found, so that every state has one rotated copy with the piece at home. Some puzzles have no such
+exactly one of the rotations found, so that every state has one rotated copy with the piece at home. Pieces that only ever move as
+the whole puzzle does (the face centres of a Megaminx) are the frame of the puzzle, and holding them comes first. Some puzzles have no such
 piece: a 3x3x2 turns as a whole only about its long axis, and its corners also change ends. They keep their few goals; turning the
 two end layers against each other goes from one to the next, so aiming at one of them costs a couple of turns.
 """
@@ -80,6 +81,12 @@ def lock(perms: np.ndarray, visible: np.ndarray, frames: np.ndarray) -> dict | N
     turns, matrices = images[inside], matrices[inside]
     kinds = find_kinds(perms, visible, frames[:, 3:6])
     best = None
+    frame = next((k for k in kinds if abs(k.log2_group - np.log2(len(turns))) < 1e-6), None)
+    if frame is not None:                                          # pieces that only ever turn with the puzzle: a frame to hold
+        p = np.sort(frame.slots.ravel())
+        back = {t[p].tobytes(): i for i, t in enumerate(turns)}
+        if len(back) == len(turns) and all(g[p].tobytes() in back for g in perms):
+            return _held(perms, np.asarray([back[g[p].tobytes()] for g in perms]), turns, matrices, p)
     for kind in kinds:
         p = int(kind.slots[0, 0])
         reach = {int(q) for orbit in kind.orbits if p in orbit for q in orbit}
@@ -92,6 +99,11 @@ def lock(perms: np.ndarray, visible: np.ndarray, frames: np.ndarray) -> dict | N
         return {"rotations": int(inside.sum()), "held": False}
     _, p, back, slot = best
     which = np.asarray([back[int(g[p])] for g in perms])
-    out = np.asarray([np.argsort(turns[k])[g] for k, g in zip(which, perms)], dtype=np.int32)      # the move, then the rotation undone
-    return {"rotations": int(inside.sum()), "held": True, "perms": out, "rotation": which, "images": turns, "matrices": matrices,
+    return _held(perms, which, turns, matrices, slot)
+
+
+def _held(perms: np.ndarray, which: np.ndarray, turns: np.ndarray, matrices: np.ndarray, slot: np.ndarray) -> dict:
+    """Every move, then its rotation undone."""
+    out = np.asarray([np.argsort(turns[k])[g] for k, g in zip(which, perms)], dtype=np.int32)
+    return {"rotations": len(turns), "held": True, "perms": out, "rotation": which, "images": turns, "matrices": matrices,
             "slot": slot}

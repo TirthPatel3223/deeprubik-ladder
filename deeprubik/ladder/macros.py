@@ -24,6 +24,27 @@ from numba import njit, prange
 from deeprubik.algebra.kinds import Kind
 
 
+@njit(cache=True, parallel=True)
+def _moved_hashes(table, start, stop, gen, weights):
+    """Hashes of the rows start .. stop, each followed by a move."""
+    out = np.zeros(stop - start, np.uint64)
+    for i in prange(stop - start):
+        h = np.uint64(0)
+        for p in range(len(gen)):
+            h += weights[p, table[start + i, gen[p]]]
+        out[i] = h
+    return out
+
+
+@njit(cache=True, parallel=True)
+def _moved(table, rows, moves, gens):
+    out = np.empty((len(rows), table.shape[1]), np.int16)
+    for i in prange(len(rows)):
+        for p in range(table.shape[1]):
+            out[i, p] = table[rows[i], gens[moves[i], p]]
+    return out
+
+
 class WordBall:
     """The ``limit`` cheapest distinct elements, each with a cheapest word. When the moves have very different costs (the loops of a
     puzzle that changes shape cost 3 to 30 turns), half of the room goes to the words of the fewest moves instead: the loops are
@@ -68,29 +89,33 @@ class WordBall:
         self.complete_to = 0
         while total < limit:
             c += 1
-            if not any(c - k in by_cost for k in range(1, top + 1)):
-                break
-            new_t, new_p, new_m = [], [], []
+            if not any(rows[1] > rows[0] for k in range(1, top + 1) if (rows := by_cost.get(c - k))):
+                break                                              # nothing new for a whole longest move: that is the whole group
+            # only the hashes of a layer's candidates are kept until it is known which rows stay: the candidates are up to a
+            # hundred times as many as the rows, and their tables would be gigabytes
+            hashes, new_p, new_m = [], [], []
+            table = np.concatenate(blocks)
+            blocks = [table]
             for m in range(len(gens)):
                 rows = by_cost.get(c - int(cost[m]))
                 if rows is None or rows[0] == rows[1]:
                     continue
-                source = np.concatenate(blocks)[rows[0]:rows[1]] if len(blocks) > 1 else blocks[0][rows[0]:rows[1]]
-                new_t.append(source[:, self.gens[m]])               # t then m: gather t by m
-                new_p.append(np.arange(*rows))
-                new_m.append(np.full(rows[1] - rows[0], m))
-            if not new_t:
+                hashes.append(_moved_hashes(table, rows[0], rows[1], self.gens[m], self.weights))
+                new_p.append(np.arange(*rows, dtype=np.int32))
+                new_m.append(np.full(rows[1] - rows[0], m, dtype=np.int16))
+            if not hashes:
                 by_cost[c] = (total, total)
                 continue
-            t, p, mv = np.concatenate(new_t), np.concatenate(new_p), np.concatenate(new_m)
-            h = self.hash(t)
+            h, p, mv = np.concatenate(hashes), np.concatenate(new_p), np.concatenate(new_m)
+            del hashes, new_p, new_m
             _, first = np.unique(h, return_index=True)
             first = first[~np.isin(h[first], seen, assume_unique=True)]
             first.sort()
             cut = len(first) > limit - total
-            first = first[:limit - total] if not cut else np.sort(np.random.default_rng(c).choice(first, limit - total, replace=False))
-            blocks = [np.concatenate([*blocks, t[first]])]
-            parent.append(p[first]), move.append(mv[first]), costs.append(np.full(len(first), c))
+            if cut:
+                first = np.sort(np.random.default_rng(c).choice(first, limit - total, replace=False))
+            blocks.append(_moved(table, p[first], mv[first], self.gens))
+            parent.append(p[first].astype(np.int64)), move.append(mv[first].astype(np.int64)), costs.append(np.full(len(first), c))
             seen = np.union1d(seen, h[first])
             by_cost[c] = (total, total + len(first))
             total += len(first)
