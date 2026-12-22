@@ -97,7 +97,7 @@ element that keeps the earlier pieces in place, up to exchanges of pieces that l
 
 ## 5. What is not known
 
-- **Lengths are estimates.** They count the macros needed to tell the states apart and to put the wrong pieces right, times their
+- **Lengths are estimates**, but for tables of up to about 350,000 states, whose average is looked up. They count the macros needed to tell the states apart and to put the wrong pieces right, times their
   mean cost. A trained network prefers cheap macros, and may do better; a poorly trained one will do worse.
 - **Nothing was trained.** Mixing and size are inside the range that has trained before, which is no guarantee.
 - A macro counts as one action for the network but costs up to 100 moves on the puzzles with long loops. Those ladders stay long.

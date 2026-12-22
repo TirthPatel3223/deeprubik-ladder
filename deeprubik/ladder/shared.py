@@ -27,8 +27,11 @@ from deeprubik.algebra.parity import Classes, Lattice
 from deeprubik.algebra.perm_model import PointModel
 from deeprubik.algebra.schreier import Chain, members
 from deeprubik.algebra.structure import Structure
+from deeprubik.ladder.coset_table import build_table
 from deeprubik.ladder.families import EXCEPTIONS, TEMPLATE, RungPlan, families, plan_rungs
+from deeprubik.ladder.ladder import Ladder
 from deeprubik.ladder.macros import Pool, WordBall, inverse_rows, pure_macros, stabiliser_words
+from deeprubik.ladder.quotient import ActionSet, Quotient
 from deeprubik.ladder.specs import RungSpec
 from deeprubik.updaters.walks import mixing_length
 
@@ -47,6 +50,7 @@ class SharedConfig:
     exception: float = 0.75           # if that makes its solutions this many times as long, or shorter
     rare: float = 0.1                 # a class that fewer of a learned rung's macros change than this is left to bridge words
     tied_bits: float = 4.0
+    exact_bits: float = 18.4          # the solutions of tables up to this size are not estimated but looked up
     settle_from: float = 3.0          # dear words for a parity are looked for earlier in the ladder if they cost more on average
     mixing: int = 40                  # random macros after which a learned rung should be mixed: rungs that trained took 7 to 24,
     least_mixing: int = 7             # one that never did 151, and rungs that mix in 2 got lost
@@ -204,7 +208,9 @@ class _Designer:
         support = float(w.sum(axis=1)[w.any(axis=1)].mean())
         moves = self.moves(plan, got, reps, starts, seen)
         dear = [int(r) for r in chosen[self.dear(chosen)]] if table else list(bridges)
-        self.last = need, chosen if not table else np.setdiff1d(chosen, dear), dear
+        plain = np.setdiff1d(chosen, dear) if table else chosen
+        parity = self.dear_cost(dear, plain if table else None)
+        self.last = need, plain, dear, parity
         name = plan.family.replace("/", "-") + f"-{i}"
         spec = RungSpec(name, self.features(target, ends), "table" if table else "learned", action_words=self.words(chosen),
                         bits=round(plan.bits, 2), bridge_words=[list(map(int, pool.word(b))) for b in bridges] or None)
@@ -218,19 +224,44 @@ class _Designer:
             self.own[k] = np.r_[self.own.get(k, np.empty(0, dtype=np.int64)), chosen]
             self.price[k] = float(costs.mean()) / max(1.0, min(support, 3.0) - 1)
         self.advance(reps, seen)
+        exact = self.table_mean(spec) if table and complete and plan.bits <= cfg.exact_bits else None
+        if exact is not None:
+            moves, parity = exact, 0.0
         return SharedRung(plan, spec, spec.mode, len(spec.action_words), float(costs.mean()), support, float(moves), complete,
-                          proof, mix, 0.5 * float(sum(pool.cost[r] for r in dear)))
+                          proof, mix, parity)
+
+    def table_mean(self, spec: RungSpec, actions: Sequence[int] | None = None) -> float | None:
+        """Average moves of a table rung's shortest solutions with its actions (or some of them), from its exact table. None:
+        its states are too wide for the table."""
+        words = spec.action_words if actions is None else [spec.action_words[a] for a in actions]
+        ladder = Ladder(self.model, self.structure, [spec], log=lambda text: None)
+        quotient = Quotient(ladder._features(spec), ActionSet.from_words(self.model, [tuple(w) for w in words]))
+        return float(build_table(quotient).dist.mean()) if quotient.packable else None
+
+    def dear_cost(self, dear: Sequence[int], plain: np.ndarray | None = None) -> float:
+        """Moves that a table's dear words, or bridge words, cost on average: those that the actions ``plain`` and the cheaper
+        ones of them cannot replace are needed half the time."""
+        costs = self.pool.cost[np.asarray(dear, dtype=int)]
+        if plain is None:
+            return 0.5 * float(costs.sum())
+        points = self.points(self.open)
+        rows, total = np.asarray(plain), 0.0
+        for a in np.argsort(costs, kind="stable"):
+            if not members(Chain(self.restricted(rows, points)), self.restricted(np.array([dear[a]]), points))[0]:
+                rows, total = np.r_[rows, dear[a]], total + 0.5 * float(costs[a])
+        return total
 
     def moves(self, plan: RungPlan, got: tuple, reps: np.ndarray, starts: np.ndarray, seen: np.ndarray) -> float:
         """Estimated length of the rung's solution with the actions and bridge words of ``check``'s answer; half the time a bridge
         word is not needed."""
         rows, bridges = got[0], list(got[1])
         dear = self.dear(rows) if plan.bits <= self.cfg.table_bits else np.zeros(len(rows), dtype=bool)
-        bridges, rows = bridges + rows[dear].tolist(), rows[~dear]
+        extra = self.dear_cost(bridges) + self.dear_cost(rows[dear], rows[~dear])
+        rows = rows[~dear]
         w = self.wrong(rows, reps, starts, seen)
         support = float(w.sum(axis=1)[w.any(axis=1)].mean())
         return self.length(plan, self.target, self.pool.cost[rows], support,
-                           len(rows)) + 0.5 * sum(self.pool.cost[b] for b in bridges)
+                           len(rows)) + extra
 
     def dear(self, rows: np.ndarray) -> np.ndarray:
         """Which of an exact table's actions are its dear words for a parity: those that cost far more than the others, and that
@@ -247,8 +278,7 @@ class _Designer:
         rung changes the parity any more, a state's is known, and a word that keeps only the rungs before may be very short.
         The rung keeps its own words: they are needed where this does not work, and nothing proven changes."""
         pool, cfg = self.pool, self.cfg
-        need, plain, dear = self.last
-        old = 0.5 * float(sum(pool.cost[r] for r in dear))
+        need, plain, dear, old = self.last
         if not dear or old < cfg.settle_from:
             return
         points = np.sort(np.concatenate([self.kinds[k].points for k in need.rung]))
@@ -284,13 +314,19 @@ class _Designer:
             return
         spec = rungs[i].spec
         index = [a for a, w in enumerate(spec.action_words) if not changes([w], same, points)]
+        new = 0.5 * float(sum(pool.cost[r] for r in words))
+        moves = rungs[i].moves + new - old
+        small = rungs[i].mode == "table" and rungs[i].complete and rungs[i].plan.bits <= cfg.exact_bits
+        exact = self.table_mean(spec, index) if small else None
+        if exact is not None:
+            moves = new + exact
+        if moves >= rungs[i].moves:
+            return
         early = rungs[j].spec
         early.settles = [*(early.settles or []),
                          {"rung": i, "actions": index, "words": [list(map(int, pool.word(r))) for r in words]}]
         self.pending.append((i, j, same, points))
-        new = 0.5 * float(sum(pool.cost[r] for r in words))
-        rungs[i].moves += new - old
-        rungs[i].parity = new
+        rungs[i].moves, rungs[i].parity = moves, new
 
     def parity_words(self, need: "Need", plain: np.ndarray, dear: list[int], same: Chain, points: np.ndarray,
                      pending: list[tuple], old: float) -> list[int]:

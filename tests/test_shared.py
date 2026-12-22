@@ -100,6 +100,11 @@ def test_certificate_agrees_that_a_shared_ladder_is_complete(name: str, request:
     assert shared.complete
     ladder = Ladder(model, structure, shared.specs, mitm_radius=3).build()
     assert certify_ladder(ladder).verdict == "COMPLETE"
+    limit = SharedConfig().exact_bits
+    small = [i for i, r in enumerate(shared.rungs) if r.mode == "table" and r.plan.bits <= limit and not r.parity]
+    assert small or name == "toy"
+    for i in small:                                              # their solutions are looked up, not estimated
+        assert shared.rungs[i].moves == pytest.approx(ladder.rungs[i].table.dist.mean())
 
 
 def test_puzzle_outside_the_theory_and_the_order_of_the_rungs() -> None:
