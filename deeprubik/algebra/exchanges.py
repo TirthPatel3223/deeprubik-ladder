@@ -107,7 +107,7 @@ def unseen_subgroup(images: np.ndarray, kinds: Sequence[Kind], look: np.ndarray,
             quotients = back[:, new]
             same = np.flatnonzero(members(group, quotients))
             if len(same):
-                inside.append(quotients[same[0]])
+                inside.append(quotients[same[0]].copy())      # not a view, which would keep them all
             elif len(back) == most:
                 return None
             else:
