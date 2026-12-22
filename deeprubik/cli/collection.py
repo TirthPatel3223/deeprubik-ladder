@@ -97,7 +97,7 @@ class Shared(Command):
             found = {name: Path(args.out) / name / "shared_r7" / REPORT_FILE for name in args.names or everything}
             rows = [self._row(f) for f in found.values() if f.exists()]
             missing = [name for name in names if not found[name].exists()]
-            Path(args.report).write_text(catalogue(rows), encoding="utf-8")
+            Path(args.report).write_text(catalogue(rows), encoding="utf-8", newline="\n")
             print(f"{len(rows)} puzzles: {args.report}" + (f"; no ladder yet: {', '.join(missing)}" if missing else ""))
             return OK
         bad = []

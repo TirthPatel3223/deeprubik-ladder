@@ -5,7 +5,7 @@ Written by `python -m deeprubik shared --report`; do not edit. What the columns 
 - 154 puzzles, 154 with a ladder that is proven complete; 663 rungs, 450 of them learned, the others exact tables.
 - Rungs per puzzle: 1 on 14, 2 on 31, 3 on 34, 4 on 34, 5 on 20, 6 on 4, 7 on 7, 8 on 4, 9 on 1, 10 on 1, 17 on 2, 34 on 1, 57 on 1.
 - The learned rungs are of 130 types. How many share theirs depends on how strictly one counts. An app is a series of near relatives: all cuboids are one, and all mixup cubes.
-- 136 ladders have a certificate for the design as it is now.
+- 149 ladders have a certificate for the design as it is now.
 - 96 puzzles change shape: their ladder starts from the solved shape, which something else has to restore first.
 
 ## How much is shared
@@ -183,26 +183,26 @@ Complete: proven by the designer. Certificate: proven again by counting states. 
 | dayan-biyiniao | 168 | 3 | 1 | dear | yes | yes | cores | changes | face (t) > wing > corner+ (t) |
 | dayan-shuangfeiyan | 180 | 3 | 1 | dear | yes | yes | found | changes | wing > gear (t) > corner+ (t) |
 | elite-skewb | 253 | 5 | 3 | dear | yes | yes | proven |  | face (t) > wing > centre > centre > corner+ (t) |
-| galaxy-hexastar-prism | 2326 | 8 | 7 | dear | yes |  | cores | changes | face (t) > edge+ > centre > centre > centre > centre > centre > centre |
+| galaxy-hexastar-prism | 2326 | 8 | 7 | dear | yes | yes | cores | changes | face (t) > edge+ > centre > centre > centre > centre > centre > centre |
 | gear-5x5 | 146 | 3 | 3 | dear | yes | yes | proven |  | wing/corner > centre > centre |
 | gear-ball | 109 | 2 | 1 | dear | yes | yes | proven |  | edge+/corner (t) > corner+ |
 | gear-barrel | 67 | 3 | 1 | dear | yes | yes | proven |  | corner (t) > gear (t) > corner+ |
 | gear-egg | 67 | 3 | 1 | dear | yes | yes | proven |  | corner (t) > gear (t) > corner+ |
 | gear-mastermorphix | 74 | 2 | 1 | dear | yes | yes | proven |  | corner (t) > corner+ |
-| gear-shift | 7 | 1 | 0 | dear | yes |  | proven |  | spin (t) |
+| gear-shift | 7 | 1 | 0 | dear | yes | yes | proven |  | spin (t) |
 | geared-mixup | 170 | 2 | 1 | found | yes | yes | proven |  | corner+ (t) > corner+ |
 | gigaminx | 953 | 17 | 17 | centres first | yes |  | proven |  | centre > centre > centre > centre > centre > centre > centre > edge+ > edge+ > edge+ > wing > wing > wing > wing > wing > corner+ > corner+ |
 | kilominx | 34 | 2 | 2 | dear | yes | yes | proven |  | corner+ > corner+ |
 | lanlan-andromeda-cube | 1680 | 7 | 7 | dear | yes | yes | cores | changes | edge+ > wing > wing > wing > wing > centre > corner+ |
 | lanlan-butterflower-cube | 196 | 5 | 4 | dear | yes | yes | cores | changes | spin (t) > wing > wing > centre > centre |
 | lanlan-flower-copter | 201 | 5 | 5 | dear | yes | yes | cores | changes | edge+ > centre > centre > centre > corner+ |
-| lanlan-master-clover-cube | 163 | 4 | 3 | dear | yes |  | cores | changes | spin (t) > centre > centre > centre |
+| lanlan-master-clover-cube | 163 | 4 | 3 | dear | yes | yes | cores | changes | spin (t) > centre > centre > centre |
 | lanlan-mosaic-cube | 70 | 3 | 2 | dear | yes | yes | proven |  | spin (t) > wing > wing |
-| limcube-3x3-dreidel | 870 | 8 | 8 | dear | yes |  | proven |  | edge+ > wing > wing > wing > corner > corner > corner > corner+ |
+| limcube-3x3-dreidel | 870 | 8 | 8 | dear | yes | yes | proven |  | edge+ > wing > wing > wing > corner > corner > corner > corner+ |
 | limcube-discrete-pyraminx | 154 | 3 | 2 | dear | yes | yes | cores | changes | face (t) > wing > centre |
-| limcube-skewby-copter-extreme | 484 | 8 | 7 | dear | yes |  | cores | changes | face (t) > wing > wing > centre > centre > centre > centre > corner+ |
+| limcube-skewby-copter-extreme | 484 | 8 | 7 | dear | yes | yes | cores | changes | face (t) > wing > wing > centre > centre > centre > centre > corner+ |
 | maltese | 538 | 4 | 3 | corners first | yes | yes | proven |  | corner+ (t) > edge+ > edge+ > centre |
-| master-kilominx | 531 | 10 | 10 | dear | yes |  | proven |  | wing > wing > wing > wing > wing > centre > centre > centre > corner+ > corner+ |
+| master-kilominx | 531 | 10 | 10 | dear | yes | yes | proven |  | wing > wing > wing > wing > wing > centre > centre > centre > corner+ > corner+ |
 | master-pyraminx | 48 | 3 | 1 | dear | yes | yes | proven |  | spin/face (t) > edge+ (t) > wing |
 | megaminx | 203 | 5 | 5 | dear | yes | yes | proven |  | edge+ > edge+ > edge+ > corner+ > corner+ |
 | megaminx-faces | 205 | 5 | 5 | dear | yes | yes | proven |  | edge+ > edge+ > edge+ > corner+ > corner+ |
@@ -221,8 +221,8 @@ Complete: proven by the designer. Certificate: proven again by counting states. 
 | mf8-sun-cube | 820 | 6 | 6 | dear | yes | yes | cores | changes | edge+ > centre > centre > centre > centre > corner+ |
 | mf8-sun-cube-bandaged | 769 | 5 | 5 | dear | yes | yes | cores | changes | wing > centre > centre > centre > corner+ |
 | mf8-sunminx | 13378 | 17 | 17 | dear | yes |  | cores | changes | edge+ > edge+ > edge+ > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > corner+ > corner+ |
-| mf8-twins-skewb | 435 | 7 | 6 | dear | yes |  | cores | changes | wing > wing > centre > centre > centre > centre > corner+ (t) |
-| mfjs-meilong-polaris | 424 | 3 | 1 | dear | yes |  | proven | changes | face (t) > wing > corner+ (t) |
+| mf8-twins-skewb | 435 | 7 | 6 | dear | yes | yes | cores | changes | wing > wing > centre > centre > centre > centre > corner+ (t) |
+| mfjs-meilong-polaris | 424 | 3 | 1 | dear | yes | yes | proven | changes | face (t) > wing > corner+ (t) |
 | mfjs-meilong-skewb-mixup-1 | 96 | 3 | 1 | dear | yes | yes | proven | changes | face (t) > centre > corner+ (t) |
 | mfjs-meilong-skewb-mixup-2 | 241 | 4 | 2 | dear | yes | yes | found | changes | face (t) > centre > centre > corner+ (t) |
 | mfjs-meilong-skewb-mixup-3 | 392 | 5 | 3 | dear | yes | yes | found | changes | face (t) > centre > centre > centre > corner+ (t) |
@@ -230,16 +230,16 @@ Complete: proven by the designer. Certificate: proven again by counting states. 
 | moyu-puppet-cube-2 | 74 | 2 | 1 | dear | yes | yes | cores | changes | edge+ > corner (t) |
 | petaminx | 4325 | 57 | 57 | centres first | yes |  | proven |  | centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > edge+ > edge+ > edge+ > wing > wing > wing > wing > wing > wing > wing > wing > wing > wing > wing > wing > wing > wing > wing > corner+ > corner+ |
 | pg_2x2x2 | 12 | 1 | 0 | dear | yes | yes | proven |  | corner+ (t) |
-| pg_3x3x3 | 55 | 2 | 2 | dear | yes |  | proven |  | edge+ > corner+ |
+| pg_3x3x3 | 55 | 2 | 2 | dear | yes | yes | proven |  | edge+ > corner+ |
 | pg_4x4x4 | 168 | 4 | 3 | dear | yes | yes | proven |  | wing > wing > centre > corner+ (t) |
 | pg_5x5x5 | 273 | 6 | 6 | dear | yes | yes | proven |  | edge+ > wing > wing > centre > centre > corner+ |
-| pg_6x6x6 | 548 | 9 | 8 | dear | yes |  | proven |  | wing > wing > wing > wing > centre > centre > centre > centre > corner+ (t) |
-| pitcher-insanity-cube | 28 | 1 | 0 | dear | yes |  | cores | changes | wing/corner+ (t) |
+| pg_6x6x6 | 548 | 9 | 8 | dear | yes | yes | proven |  | wing > wing > wing > wing > centre > centre > centre > centre > corner+ (t) |
+| pitcher-insanity-cube | 28 | 1 | 0 | dear | yes | yes | cores | changes | wing/corner+ (t) |
 | pyraminx | 17 | 2 | 0 | dear | yes | yes | proven |  | spin (t) > edge+ (t) |
-| skewby_copter_plus_home | 731 | 7 | 7 | dear | yes |  | cores | changes | wing > wing > centre > centre > centre > centre > corner+ |
+| skewby_copter_plus_home | 731 | 7 | 7 | dear | yes | yes | cores | changes | wing > wing > centre > centre > centre > centre > corner+ |
 | square-1 | 97 | 2 | 0 | dear | yes | yes | proven | changes | wing (t) > corner (t) |
 | tangram_extreme | 171 | 4 | 2 | dear | yes | yes | proven |  | spin (t) > block > edge+ (t) > wing |
-| tangram_original | 27 | 2 | 0 | dear | yes |  | proven |  | spin/face/edge+ (t) > corner (t) |
+| tangram_original | 27 | 2 | 0 | dear | yes | yes | proven |  | spin/face/edge+ (t) > corner (t) |
 | teraminx | 2334 | 34 | 34 | centres first | yes |  | proven |  | centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > edge+ > edge+ > edge+ > wing > wing > wing > wing > wing > wing > wing > wing > wing > wing > corner+ > corner+ |
 | time-machine | 359 | 7 | 6 | corners first | yes |  | proven |  | corner+ (t) > wing > wing > wing > wing > wing > wing |
 | yuxin-multi-skewb-cube | 140 | 4 | 2 | dear | yes | yes | proven |  | spin/face (t) > block > centre > corner+ (t) |
