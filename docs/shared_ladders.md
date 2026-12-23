@@ -30,12 +30,14 @@ come back. They come from the complete shape graph, from a ball of shapes around
 search on the 3D engine itself (`tools/export/engine/loops.gen.ts` in Cube_Modeling, on its branch `engine-adapters-minx`, which is not
 merged). For the last two it is evidence and not proof that the loops generate everything the puzzle can do (section 4).
 
-**The ladder of a puzzle that changes shape solves the states of its solved shape.** 97 of the 155 puzzles change shape. A scramble of
+**The ladder of a puzzle that changes shape solves the states of its solved shape.** Its loops are the jumbling algorithms: a ladder uses
+them as moves, and does not need a walk to meet them by chance. The way back to the solved shape is not in the ladder, and what was
+learned on the Skewby Copter Plus holds there: long random walks do not meet the shapes that jumbling scrambles make, so a shape
+network must be trained and tested on such scrambles too. 97 of the 155 puzzles change shape. A scramble of
 one of them needs its shape restored first, by the complete shape graph or by a shape network as on the Curvy Copter Plus and the
 Skewby Copter Plus. No such network has been trained for the others.
 
-The two puzzles whose loops had to be looked for on the engine, the Sunflower and the Andromeda Cube, have a search of their own
-(`tools/shape_loops`). The random search on the engine is slow, and the exporter's adapter drops turns that are possible, because it
+The Sunflower and the Andromeda Cube were the first two puzzles with a search of their own (`tools/shape_loops`). The random search on the engine is slow, and the exporter's adapter drops turns that are possible, because it
 tells a stop by its place in the list, which changes with the shape. With the engine's geometry looked up in tables, every shape
 within a few turns can be listed, and every loop they give is replayed on the engine:
 
@@ -47,6 +49,40 @@ within a few turns can be listed, and every loop they give is replayed on the en
 All their loops are moves (`budget` in `loops.json`), not the first 48 as elsewhere. With 48 the Sunflower's ladder is 543 moves long.
 **The first Andromeda ladder was proven complete, but for a fourth of the puzzle**: its loops missed two parities. The loops of 7 to 9
 turns give all eight classes of states that are known now without the help of the old ones.
+
+**Nine more puzzles were looked at again**, those whose group still grew late in their list of loops (section 4). `tools/shape_loops/run.py
+<puzzle>` finds their loops in at most a few minutes, in one of two ways: from the tables of the export alone (`search.py`: when a turn is
+legal is read off the exported shapes), or from the engine's geometry (`ball.ts`), which does not depend on what the exporter's adapter
+does. About 2500 loops are kept as moves, the shortest and those that move the fewest stickers, all replayed on the engine.
+
+| | All loops of up to | Reachable states before | now | Last grew at | Ladder before | now |
+|---|---|---|---|---|---|---|
+| dayan-shuangfeiyan | 9 turns, most of 10 | 10^15.25 | **10^51.28** | 8 | 180 | 261 |
+| mf8-quantum-cube-v1 | 19 turns, most of 20 | 10^35.53 | **10^94.03** | 20 | 1271 | 2472 |
+| mf8-quantum-cube-v2 | 17 turns, most of 18 | 10^47.86 | **10^94.33** | 16 | 951 | 1053 |
+| mf8-quantum-cube-v3 | 19 turns, most of 20 | 10^41.42 | **10^102.00** | 20 | 1463 | 5477 |
+| cuboid-3x3x5-trio | 12 turns | 10^23.33 | **10^23.63** | 11 | 337 | 158 |
+| 4x4x3-mixup-plus | 12 turns | 10^63.71 | the same | 10 | 478 | 326 |
+| mf8-sun-cube-bandaged | 16 turns | 10^100.91 | the same | 14 | 769 | 629 |
+| mfjs-meilong-skewb-mixup-3 | 16 turns | 10^78.96 | the same | 14 | 392 | 377 |
+| cuboid-3x5x7-extended | 12 turns | 10^30.87 | the same | 10 | 114 | 111 |
+
+Five of the nine ladders had been proven complete for a part of the puzzle only, for three reasons:
+
+- **An axis was lost.** The app's engine turns the clockwise stops of the ShuangFeiYan's four corner axes anticlockwise, so that no turn
+  of theirs undid another, and the adapter, which keeps only turns that can be undone, left all four axes out.
+- **Shapes were told apart that are one.** The exporter tells a hidden piece by a direction in it. A hidden piece of the Quantum Cubes
+  that stands in its place another way round made another shape of the puzzle, so that not even a half turn of a face was a loop on v1
+  and v2. (The states of the Quantum Cubes are counted with the hidden pieces, before and now. By their visible stickers alone, v1
+  to v3 have groups of 10^76.8, 10^77.1 and 10^84.8.)
+- **The search stopped too early.** One parity of the Trio takes a loop of 11 turns.
+
+**More loops make a ladder shorter when they reach the same states**: by 32% on the 4x4x3 Mixup Plus, 18% on the Sun Cube, and 3 to 4%
+on the Meilong Skewb Mixup 3 and the 3x5x7. The ladders that got longer solve more: that of the ShuangFeiYan 10^36 times as many states,
+those of the Quantum Cubes 10^46 to 10^61 times. Quantum Cube v1 is long because of its wings (1980 of the 2472 moves): of 66,000 loops
+of up to 20 turns, none moves a kind of wing alone or with only one other kind, so its actions there are 62 to 120 turns long. On
+v3 the last rung, its centres, takes 3332 of the 5477 moves, 225 turns an action. These two need better macros before a network is
+worth training.
 
 If the moves can turn the whole puzzle, one piece is held still (`whole_turns.py`), so that there is one goal.
 
@@ -148,13 +184,23 @@ with the parities; the error was in the direct proof for the other puzzles.
 own. On the others more loops might add to it:
 
 - where the group is all the cores and their classes ("cores" in the catalogue), a missing loop can only add a parity or a turn sum,
-  or exchange pieces of kinds that were found apart. States with that parity would then not be covered, and nothing else is at stake;
-- on four, dayan-shuangfeiyan, mf8-deceth-cube and the Meilong Skewb Mixup 2 and 3 ("found"), there is no such limit;
-- this has happened: the Andromeda Cube's first loops missed two parities (section 1);
-- a sign that something may be missing is that the group still grew late in the list of loops: after 60% of them or more on
-  mfjs-meilong-skewb-mixup-3, mf8-quantum-cube-v1, v2 and v3, mf8-sun-cube-bandaged, 4x4x3-mixup-plus, cuboid-3x5x7-extended,
-  dayan-shuangfeiyan and cuboid-3x3x5-trio. Those deserve a larger ball before anything is trained on them.
-  `last_new_loop_share` in data/collection/index.json has it for every puzzle.
+  or bring pieces to places that no loop found so far brings them to. The second can be very much: the first groups of the Quantum
+  Cubes v1 to v3 were "cores" too, of kinds that were only parts of the real ones, and lacked a factor of 10^46 to 10^61. So "cores"
+  is no sign that the loops are enough;
+- on four, dayan-shuangfeiyan, mf8-deceth-cube and the Meilong Skewb Mixup 2 and 3 ("found"), not even that is known;
+- this has happened: the first loops of the Andromeda Cube, of five of the nine puzzles in section 1, and of mf8-quantum-cube-v4 missed
+  states. Quantum Cube v4 has not been done again: 10^57.6 states in the collection, and at least 10^101.7 with all loops of 14 turns;
+- mf8-quantum-cube-v1 and v3 still gained a parity with loops of 20 turns, so there may be another one. All loops of 21 turns that
+  move few kinds of piece, or have a new parity, gave v1 nothing more;
+- other puzzles have what went wrong on those: hidden pieces told by a direction (mf8-deceth-cube, lanlan-butterflower-cube,
+  lanlan-master-clover-cube), or an adapter that leaves out turns it cannot undo by name (dayan-biyiniao, lanlan-flower-copter,
+  lanlan-butterflower-cube, lanlan-master-clover-cube, mf8-son-mum, pitcher-insanity-cube). They have not been looked at, and should be before
+  anything is trained on them.
+
+**The first proof has been wrong a second time**, and again the certificate found it. It rests on the kinds of piece, which were told apart
+with random elements of the group. On Quantum Cube v3 a very few of the 2649 moves tell two sets of centres apart, the random elements
+missed them, and the ladder left one of the sets unsolved. The random elements are now made from all moves, and the 155 ladders
+were checked again: no other had this. A ladder without a certificate should not be trained on.
 
 `shared.json` beside each design holds the proof of every rung, and `design.log` the search.
 
@@ -193,8 +239,8 @@ move whole faces cheaply, and one rung for four kinds of piece on the Tangram co
 rung that no other puzzle has is what these ladders are there to avoid. For the shortest solver of one puzzle its own ladder
 is better.
 
-**Training.** The rungs trained so far took 41 minutes in the median and 49 on average (laptop GPU). At that rate the 452 learned
-rungs are 300 to 370 hours; 125 of the 452 are of petaminx, teraminx, gigaminx and mf8-sunminx alone. So a pilot first: five types,
+**Training.** The rungs trained so far took 41 minutes in the median and 49 on average (laptop GPU). At that rate the 460 learned
+rungs are 310 to 380 hours; 125 of the 460 are of petaminx, teraminx, gigaminx and mf8-sunminx alone. So a pilot first: five types,
 
 | Type | Puzzles of the pilot that have it |
 |---|---|
@@ -213,7 +259,7 @@ of these types too and can be kept back to test on.
   macros, and may do better; a poorly trained one will do worse.
 - **What "shared" is worth.** The catalogue counts a rung as shared when the pieces and the number of arrangements are the same. The
   macros, the geometry and what is solved before still differ, and many of the puzzles are near relatives. Its table of stricter
-  counts says how much is left: 271 of the 452 learned rungs with the same families solved before, 203 of them on another app's
+  counts says how much is left: 274 of the 460 learned rungs with the same families solved before, 205 of them on another app's
   puzzle.
 - **Nothing was trained.** Mixing and size are mostly inside the range that has trained before, which is no guarantee. Outside
   it: the Sunminx (a rung that mixes in 233 actions), Petaminx (107), Teraminx (96), mf8-sun-cube (89), Bagua (61) and Gigaminx (58) in mixing, and the

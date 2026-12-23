@@ -2,34 +2,34 @@
 
 Written by `python -m deeprubik shared --report`; do not edit. What the columns mean is in shared_ladders.md.
 
-- 155 puzzles, 155 with a ladder that is proven complete; 665 rungs, 452 of them learned, the others exact tables.
-- Rungs per puzzle: 1 on 14, 2 on 32, 3 on 34, 4 on 34, 5 on 20, 6 on 4, 7 on 7, 8 on 4, 9 on 1, 10 on 1, 17 on 2, 34 on 1, 57 on 1.
-- The learned rungs are of 130 types. How many share theirs depends on how strictly one counts. An app is a series of near relatives: all cuboids are one, and all mixup cubes.
+- 155 puzzles, 155 with a ladder that is proven complete; 672 rungs, 460 of them learned, the others exact tables.
+- Rungs per puzzle: 1 on 14, 2 on 32, 3 on 32, 4 on 35, 5 on 18, 6 on 6, 7 on 8, 8 on 4, 9 on 1, 10 on 1, 17 on 2, 34 on 1, 57 on 1.
+- The learned rungs are of 134 types. How many share theirs depends on how strictly one counts. An app is a series of near relatives: all cuboids are one, and all mixup cubes.
 - 150 ladders have a certificate for the design as it is now.
 - 97 puzzles change shape: their ladder starts from the solved shape, which something else has to restore first.
 
 ## How much is shared
 
-| Of the same type as a rung of | Learned rungs (of 452) | Puzzles with only such rungs (of 125) |
+| Of the same type as a rung of | Learned rungs (of 460) | Puzzles with only such rungs (of 125) |
 |---|---|---|
-| another puzzle | 366 | 71 |
-| another puzzle, with the same families solved before | 271 | 43 |
-| a puzzle of another app of Cube_Modeling | 319 | 45 |
-| a puzzle of another app, with the same families solved before | 203 | 13 |
+| another puzzle | 372 | 69 |
+| another puzzle, with the same families solved before | 274 | 43 |
+| a puzzle of another app of Cube_Modeling | 320 | 45 |
+| a puzzle of another app, with the same families solved before | 205 | 13 |
 
 ## Families
 
 | Family | Puzzles | Rungs | Learned | Types | Bits of the learned | Mixed in |
 |---|---|---|---|---|---|---|
-| centre | 95 | 225 | 198 | 44 | 27-100 | 7-233 |
-| wing | 105 | 174 | 151 | 47 | 24-76 | 5-44 |
+| centre | 97 | 227 | 202 | 46 | 27-100 | 7-233 |
+| wing | 105 | 176 | 152 | 48 | 24-76 | 5-221 |
 | corner+ | 73 | 82 | 49 | 16 | 28-103 | 2-38 |
 | corner | 77 | 80 | 12 | 11 | 29-67 | 8-39 |
 | edge+ | 59 | 72 | 42 | 13 | 24-69 | 3-40 |
-| face | 34 | 34 | 1 | 1 | 28-28 | 26-26 |
-| spin | 20 | 20 | 0 | 0 |  |  |
-| block | 14 | 14 | 2 | 1 | 29-29 | 7-9 |
-| gear | 3 | 3 | 0 | 0 |  |  |
+| face | 35 | 35 | 2 | 1 | 28-28 | 13-26 |
+| spin | 21 | 21 | 0 | 0 |  |  |
+| block | 14 | 14 | 4 | 2 | 29-29 | 7-26 |
+| gear | 2 | 2 | 0 | 0 |  |  |
 
 ## Learned rungs that puzzles share
 
@@ -41,17 +41,17 @@ Written by `python -m deeprubik shared --report`; do not edit. What the columns 
 | wing | 24s2f2t1 | 40 | 13 | 4x4-mixup, 4x4-mixup-plus, cuboid-3x3x5-cross, dayan-bagua-cube, lanlan-andromeda-cube, lanlan-butterflower-cube and 7 more |
 | edge+ | 12s2f2t2 | 41 | 12 | 3x3-mixup, 3x3-mixup-30deg, 3x3-mixup-edge-split, 3x3-mixup-plus, dayan-bagua-cube, lanlan-andromeda-cube and 6 more |
 | wing | 8s2f2t1 + 8s2f2t1 | 31 | 8 | cuboid-2x2x6, cuboid-3x3x13-ii, cuboid-3x3x15-i, cuboid-3x3x4, cuboid-3x3x5, cuboid-3x3x5-cubic and 2 more |
-| wing | 12s2f2t1 | 29 | 7 | dayan-biyiniao, lanlan-mosaic-cube, limcube-discrete-pyraminx, master-pyraminx, mf8-quantum-cube-v2, mf8-quantum-cube-v4 and 1 more |
+| wing | 12s2f2t1 | 29 | 7 | dayan-biyiniao, lanlan-mosaic-cube, limcube-discrete-pyraminx, master-pyraminx, mf8-quantum-cube-v1, mf8-quantum-cube-v4 and 1 more |
 | wing | 8s2f2t1 + 8s2f2t1 + 8s2f2t1 + 8s2f2t1 | 61 | 7 | cuboid-3x3x17-ii, cuboid-3x3x8, cuboid-3x3x9, cuboid-3x3x9-cubic, cuboid-3x3x9-ii, cuboid-4x4x6 and 1 more |
 | corner+ | 20s3f3t3 | 45 | 6 | gigaminx, megaminx, megaminx-faces, mf8-sunminx, petaminx, teraminx |
 | corner+ | 20s3f3t3 | 48 | 6 | gigaminx, megaminx, megaminx-faces, mf8-sunminx, petaminx, teraminx |
 | edge+ | 30s2f2t2 | 46 | 6 | gigaminx, megaminx, megaminx-faces, mf8-sunminx, petaminx, teraminx |
+| wing | 12s2f2t1 + 12s2f2t1 | 58 | 6 | dayan-7x7-skewb, dayan-shuangfeiyan, elite-skewb, lanlan-mosaic-cube, mfjs-meilong-polaris, tangram_extreme |
 | wing | 8s2f2t1 + 8s2f2t1 + 8s2f2t1 | 46 | 6 | cuboid-3x3x15-ii, cuboid-3x3x17-i, cuboid-3x3x6, cuboid-3x3x7, cuboid-3x3x7-cubic, cuboid-5x5x3 |
 | centre | 60s1f1t1 x5 | 58 | 5 | gigaminx, master-kilominx, mf8-sunminx, petaminx, teraminx |
 | centre | 60s1f1t1 x5 | 65 | 5 | gigaminx, master-kilominx, mf8-sunminx, petaminx, teraminx |
 | centre | 60s1f1t1 x5 | 66 | 5 | gigaminx, master-kilominx, mf8-sunminx, petaminx, teraminx |
 | centre | 8s1f1t1 x2 + 8s1f1t1 x2 + 8s1f1t1 x2 | 34 | 5 | cuboid-3x3x10-i, cuboid-3x3x8, cuboid-3x3x9, cuboid-3x3x9-cubic, gear-5x5 |
-| wing | 12s2f2t1 + 12s2f2t1 | 58 | 5 | dayan-7x7-skewb, elite-skewb, lanlan-mosaic-cube, mfjs-meilong-polaris, tangram_extreme |
 | wing | 4s2f2t1 + 8s2f2t1 + 8s2f2t1 + 8s2f2t1 | 50 | 4 | cuboid-3x3x11-ii, cuboid-3x3x13-ii, cuboid-3x3x15-ii, cuboid-3x3x17-ii |
 | wing | 60s2f2t1 | 52 | 4 | gigaminx, master-kilominx, petaminx, teraminx |
 | wing | 60s2f2t1 | 55 | 4 | gigaminx, master-kilominx, petaminx, teraminx |
@@ -60,6 +60,7 @@ Written by `python -m deeprubik shared --report`; do not edit. What the columns 
 | wing | 8s2f2t1 + 8s2f2t1 + 8s2f2t1 + 8s2f2t1 + 8s2f2t1 | 76 | 4 | cuboid-3x3x11-i, cuboid-3x3x13-i, cuboid-3x3x15-i, cuboid-3x3x17-i |
 | centre | 12s1f1t1 x3 + 12s1f1t1 x3 | 37 | 3 | aj-clover-mastermorphix-plus, cuboid-3x3x7-roadblock-v2, limcube-discrete-pyraminx |
 | centre | 24s1f0t1 x4 | 52 | 3 | curvy_copter_home, curvy_copter_plus_home, skewby_copter_plus_home |
+| centre | 24s1f1t1 x4 + 6s1f1t1 x6 + 6s1f1t1 x6 + 6s1f1t1 x6 + 6s1f1t1 x6 + 8s1f1t1 x8 | 52 | 3 | mf8-quantum-cube-v1, mf8-quantum-cube-v2, mf8-quantum-cube-v3 |
 | centre | 48s1f1t1 x8 | 55 | 3 | dayan-bagua-cube, mf8-sun-cube, mf8-sun-cube-bandaged |
 | centre | 48s1f1t1 x8 | 56 | 3 | dayan-bagua-cube, mf8-sun-cube, mf8-sun-cube-bandaged |
 | centre | 60s1f1t1 x5 | 41 | 3 | gigaminx, petaminx, teraminx |
@@ -69,6 +70,7 @@ Written by `python -m deeprubik shared --report`; do not edit. What the columns 
 | corner+ | 8s3f0t3 | 28 | 3 | curvy_copter_home, curvy_copter_plus_home, skewby_copter_plus_home |
 | wing | 16s2f2t1 | 44 | 3 | 4x4x3-mixup, 4x4x3-mixup-plus, cuboid-3x3x5-crossoid |
 | block | 12s4f4t1 | 29 | 2 | tangram_extreme, yuxin-multi-skewb-cube |
+| block | 12s5f5t1 | 29 | 2 | mf8-quantum-cube-v1, mf8-quantum-cube-v3 |
 | centre | 12s1f1t1 x2 + 12s1f1t1 x2 + 12s1f1t1 x2 | 69 | 2 | dayan-7x7-skewb, elite-skewb |
 | centre | 12s1f1t1 x4 + 12s1f1t1 x4 + 8s1f1t1 x2 + 8s1f1t1 x2 + 8s1f1t1 x2 | 69 | 2 | cuboid-3x3x15-ii, cuboid-3x3x17-ii |
 | centre | 24s1f1t1 x4 + 8s1f1t1 x8 | 52 | 2 | lanlan-butterflower-cube, lanlan-sunflower-cube |
@@ -78,7 +80,7 @@ Written by `python -m deeprubik shared --report`; do not edit. What the columns 
 | corner+ | 19s3f3t3 | 44 | 2 | kilominx, master-kilominx |
 | corner+ | 4s6f6t3 + 4s6f6t3 + 4s6f6t3 | 33 | 2 | gear-barrel, gear-egg |
 | edge+ | 1s2f2t2 + 8s2f2t2 | 24 | 2 | 3x3x4-mixup, 3x3x4-mixup-plus |
-| wing | 12s2f2t1 + 12s2f2t1 x2 + 6s2f2t1 + 6s2f2t1 | 71 | 2 | mf8-quantum-cube-v1, mf8-quantum-cube-v3 |
+| face | 6s1f1t1 + 6s1f1t1 + 6s1f1t1 | 28 | 2 | mf8-quantum-cube-v3, mf8-quantum-cube-v4 |
 | wing | 3s2f2t1 + 8s2f2t1 + 8s2f2t1 | 33 | 2 | cuboid-2x2x7, cuboid-4x4x3 |
 | wing | 4s2f2t1 + 4s2f2t1 + 4s2f2t1 + 4s2f2t1 + 4s2f2t1 + 4s2f2t1 | 28 | 2 | cuboid-2x4x6, cuboid-3x4x5 |
 | wing | 4s2f2t1 + 4s2f2t1 + 4s2f2t1 + 4s2f2t1 + 4s2f2t1 + 4s2f2t1 + 4s2f2t1 + 4s2f2t1 + 4s2f2t1 | 41 | 2 | cuboid-3x5x7-extended, cuboid-4x5x6 |
@@ -102,7 +104,7 @@ Complete: proven by the designer. Certificate: proven again by counting states. 
 | 4x4-mixup-plus | 532 | 6 | 5 | back | yes | yes | cores | changes | wing > wing > centre > centre > centre > corner+ (t) |
 | 4x4x3-mixup | 208 | 4 | 2 | dear | yes | yes | cores | changes | edge+ (t) > wing > centre (t) > corner+ |
 | 4x4x3-mixup-edge-split | 190 | 3 | 3 | dear | yes | yes | cores | changes | centre > centre > corner+ |
-| 4x4x3-mixup-plus | 478 | 5 | 3 | dear | yes | yes | cores | changes | edge+ (t) > wing > centre > centre (t) > corner+ |
+| 4x4x3-mixup-plus | 326 | 5 | 3 | dear | yes | yes | cores | changes | edge+ (t) > wing > centre > centre (t) > corner+ |
 | aj-clover-mastermorphix-plus | 202 | 2 | 1 | dear | yes | yes | cores | changes | face/edge+ (t) > centre |
 | brams-gear-2x2 | 141 | 2 | 1 | dear | yes | yes | proven |  | corner (t) > corner+ |
 | brams-gear-2x2-plus | 182 | 2 | 1 | dear | yes | yes | proven |  | corner (t) > corner+ |
@@ -154,7 +156,7 @@ Complete: proven by the designer. Certificate: proven again by counting states. 
 | cuboid-3x3x5-shifted | 176 | 4 | 0 | dear | yes | yes | cores | changes | face (t) > edge+ (t) > wing/corner (t) > corner+ (t) |
 | cuboid-3x3x5-t-cube | 198 | 4 | 2 | dear | yes | yes | cores | changes | edge+ (t) > wing > corner > centre (t) |
 | cuboid-3x3x5-temple | 131 | 2 | 2 | dear | yes | yes | cores | changes | wing > corner |
-| cuboid-3x3x5-trio | 337 | 4 | 2 | dear | yes | yes | cores | changes | face/edge+ (t) > wing > corner > centre (t) |
+| cuboid-3x3x5-trio | 158 | 4 | 2 | dear | yes | yes | cores | changes | face/edge+ (t) > wing > corner > centre (t) |
 | cuboid-3x3x6 | 77 | 3 | 1 | dear | yes | yes | proven |  | wing > corner (t) > centre (t) |
 | cuboid-3x3x6-shifted | 215 | 3 | 1 | dear | yes | yes | cores | changes | face/edge+ (t) > wing > corner/centre (t) |
 | cuboid-3x3x7 | 88 | 4 | 1 | dear | yes | yes | cores | changes | edge+ (t) > wing > corner (t) > centre (t) |
@@ -166,7 +168,7 @@ Complete: proven by the designer. Certificate: proven again by counting states. 
 | cuboid-3x3x9-cubic | 110 | 4 | 2 | dear | yes | yes | cores | changes | edge+ (t) > wing > corner (t) > centre |
 | cuboid-3x3x9-ii | 148 | 4 | 2 | dear | yes | yes | cores | changes | edge+ (t) > wing > corner (t) > centre |
 | cuboid-3x4x5 | 105 | 2 | 1 | dear | yes | yes | cores | changes | wing > corner/centre (t) |
-| cuboid-3x5x7-extended | 114 | 3 | 2 | dear | yes | yes | cores | changes | wing > corner (t) > centre |
+| cuboid-3x5x7-extended | 111 | 3 | 2 | dear | yes | yes | cores | changes | wing > corner (t) > centre |
 | cuboid-4x4x2 | 40 | 2 | 1 | dear | yes | yes | proven |  | wing > corner/centre (t) |
 | cuboid-4x4x2-camouflage | 56 | 2 | 1 | dear | yes | yes | cores | changes | wing > corner/centre (t) |
 | cuboid-4x4x3 | 75 | 3 | 1 | dear | yes | yes | proven |  | wing > corner (t) > centre (t) |
@@ -182,7 +184,7 @@ Complete: proven by the designer. Certificate: proven again by counting states. 
 | dayan-7x7-skewb | 268 | 4 | 3 | dear | yes | yes | proven |  | face (t) > wing > centre > centre/corner+ |
 | dayan-bagua-cube | 3454 | 8 | 8 | dear | yes | yes | cores | changes | edge+ > wing > wing > centre > centre > centre > centre > corner+ |
 | dayan-biyiniao | 168 | 3 | 1 | dear | yes | yes | cores | changes | face (t) > wing > corner+ (t) |
-| dayan-shuangfeiyan | 180 | 3 | 1 | dear | yes | yes | found | changes | wing > gear (t) > corner+ (t) |
+| dayan-shuangfeiyan | 261 | 4 | 2 | dear | yes | yes | found | changes | spin (t) > wing > centre > corner+ (t) |
 | elite-skewb | 253 | 5 | 3 | dear | yes | yes | proven |  | face (t) > wing > centre > centre > corner+ (t) |
 | galaxy-hexastar-prism | 2326 | 8 | 7 | dear | yes | yes | cores | changes | face (t) > edge+ > centre > centre > centre > centre > centre > centre |
 | gear-5x5 | 146 | 3 | 3 | dear | yes | yes | proven |  | wing/corner > centre > centre |
@@ -211,9 +213,9 @@ Complete: proven by the designer. Certificate: proven again by counting states. 
 | mf8-deceth-cube | 705 | 5 | 4 | corners first | yes | yes | found | changes | face (t) > corner+/edge+ > centre > centre > centre |
 | mf8-duo-axis-cube | 24 | 1 | 0 | dear | yes | yes | cores | changes | spin (t) |
 | mf8-grilles-2 | 423 | 7 | 7 | dear | yes | yes | proven |  | edge+ > wing > wing > wing > wing > centre > corner+ |
-| mf8-quantum-cube-v1 | 1271 | 3 | 2 | dear | yes | yes | cores | changes | block (t) > wing > corner+ |
-| mf8-quantum-cube-v2 | 951 | 5 | 3 | centres first | yes | yes | cores | changes | face/block (t) > centre (t) > corner > wing > corner+ |
-| mf8-quantum-cube-v3 | 1462 | 5 | 2 | dear | yes | yes | cores | changes | face (t) > block (t) > wing > corner/centre (t) > corner+ |
+| mf8-quantum-cube-v1 | 2472 | 6 | 5 | centres first | yes | yes | cores | changes | face (t) > block > centre > wing > wing > corner+ |
+| mf8-quantum-cube-v2 | 1053 | 6 | 4 | dear | yes | yes | cores | changes | face (t) > block (t) > wing > corner > centre > corner+ |
+| mf8-quantum-cube-v3 | 5477 | 7 | 5 | corners first | yes | yes | cores | changes | face > block > corner+ > wing > wing (t) > corner (t) > centre |
 | mf8-quantum-cube-v4 | 1472 | 6 | 4 | centres first | yes | yes | cores | changes | face > block (t) > centre (t) > corner > wing > corner+ |
 | mf8-son-mum-4x4-v1 | 947 | 7 | 6 | dear | yes | yes | cores | changes | wing > wing > centre > centre > centre > centre > corner+ (t) |
 | mf8-son-mum-4x4-v2 | 947 | 7 | 6 | dear | yes | yes | cores | changes | wing > wing > centre > centre > centre > centre > corner+ (t) |
@@ -221,13 +223,13 @@ Complete: proven by the designer. Certificate: proven again by counting states. 
 | mf8-son-mum-cube-v1 | 610 | 5 | 3 | dear | yes | yes | cores | changes | face (t) > edge+ > centre > centre > corner+ (t) |
 | mf8-son-mum-v2 | 588 | 5 | 3 | dear | yes | yes | cores | changes | face (t) > edge+ > centre > centre > corner+ (t) |
 | mf8-sun-cube | 820 | 6 | 6 | dear | yes | yes | cores | changes | edge+ > centre > centre > centre > centre > corner+ |
-| mf8-sun-cube-bandaged | 769 | 5 | 5 | dear | yes | yes | cores | changes | wing > centre > centre > centre > corner+ |
+| mf8-sun-cube-bandaged | 629 | 5 | 5 | dear | yes | yes | cores | changes | wing > centre > centre > centre > corner+ |
 | mf8-sunminx | 13378 | 17 | 17 | dear | yes |  | cores | changes | edge+ > edge+ > edge+ > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > corner+ > corner+ |
 | mf8-twins-skewb | 435 | 7 | 6 | dear | yes | yes | cores | changes | wing > wing > centre > centre > centre > centre > corner+ (t) |
 | mfjs-meilong-polaris | 424 | 3 | 1 | dear | yes | yes | proven | changes | face (t) > wing > corner+ (t) |
 | mfjs-meilong-skewb-mixup-1 | 96 | 3 | 1 | dear | yes | yes | proven | changes | face (t) > centre > corner+ (t) |
 | mfjs-meilong-skewb-mixup-2 | 241 | 4 | 2 | dear | yes | yes | found | changes | face (t) > centre > centre > corner+ (t) |
-| mfjs-meilong-skewb-mixup-3 | 392 | 5 | 3 | dear | yes | yes | found | changes | face (t) > centre > centre > centre > corner+ (t) |
+| mfjs-meilong-skewb-mixup-3 | 377 | 5 | 3 | dear | yes | yes | found | changes | face (t) > centre > centre > centre > corner+ (t) |
 | moyu-puppet-cube-1 | 90 | 2 | 1 | dear | yes | yes | cores | changes | edge+ > corner (t) |
 | moyu-puppet-cube-2 | 74 | 2 | 1 | dear | yes | yes | cores | changes | edge+ > corner (t) |
 | petaminx | 4325 | 57 | 57 | centres first | yes |  | proven |  | centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > centre > edge+ > edge+ > edge+ > wing > wing > wing > wing > wing > wing > wing > wing > wing > wing > wing > wing > wing > wing > wing > corner+ > corner+ |
