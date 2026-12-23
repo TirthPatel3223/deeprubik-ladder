@@ -22,6 +22,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+import numpy as np
+
 from deeprubik.algebra.notation import Notation, PartialNotation, PlainNotation, face_turns, steps, turns
 from deeprubik.algebra.words import WordAlgebra
 from deeprubik.io.engine import load_engine
@@ -29,6 +31,7 @@ from deeprubik.io.geometry import Placement, compile_geometry, load_geometry, ri
 from deeprubik.io.tables import load_geometry_puzzle, load_tables
 from deeprubik.ladder.ladder import Ladder
 from deeprubik.ladder.saved import DESIGN_FILE, LadderDesign, make_ladder
+from deeprubik.puzzles.series import Series
 from deeprubik.puzzles.solved_shape import FOLDER as COLLECTION
 from deeprubik.puzzles.solved_shape import SolvedShape, is_solved_shape
 from deeprubik.sim.gather import GatherPuzzle
@@ -37,10 +40,12 @@ from deeprubik.utils.paths import CORPUS, DATA, ROOT
 
 LADDER_ROOT = DATA / "ladders"
 SOURCE_FILE = "source.json"
+SERIES = re.compile(r"(cube|minx)-([2-9]|[1-9][0-9]+)")          # cubes and minxes of any order
 SOURCES = {"puzzle": "a registered puzzle", "tables": "gather tables, .npz or .json (deeprubik/io/tables.py)",
            "geometry": "a 3D model, puzzle-geometry/1 JSON (deeprubik/io/geometry.py)",
            "engine": "an export of its app's engine, puzzle-engine/1 folder (deeprubik/io/engine.py)",
-           "solved": "the solved shape of a puzzle of the collection, .npz (deeprubik/puzzles/solved_shape.py)"}
+           "solved": "the solved shape of a puzzle of the collection, .npz (deeprubik/puzzles/solved_shape.py)",
+           "series": "a cube or dodecahedral puzzle by its order, cube-7 or minx-9 (deeprubik/puzzles/series.py)"}
 
 
 @dataclass(frozen=True)
@@ -244,6 +249,25 @@ def file_entry(puzzle: GatherPuzzle, title: str | None = None, source: Mapping[s
                        notation=notation, default_ladder="auto", source=source or {}, placement=placement)
 
 
+def _series_ladders(name: str) -> dict:
+    from deeprubik.ladder.series import ladder_of
+    shape, _, n = name.partition("-")
+    return {"series": ladder_of(shape, int(n))}
+
+
+def _series_entry(name: str) -> PuzzleEntry:
+    """``cube-7`` or ``minx-9``: a cube or dodecahedral puzzle of any order (deeprubik/puzzles/series.py)."""
+    shape, _, n = name.partition("-")
+    s = Series(shape, int(n))
+    puzzle, stickers = s.puzzle()
+    known = {("minx", 2): "Kilominx", ("minx", 3): "Megaminx", ("minx", 4): "Master Kilominx", ("minx", 5): "Gigaminx",
+             ("minx", 7): "Teraminx", ("minx", 9): "Petaminx"}.get((shape, int(n)))
+    title = "x".join([n] * 3) if shape == "cube" else known or f"minx of order {n}"
+    frames = np.concatenate([s.points[stickers], s.faces[s.face[stickers]]], axis=1)
+    entry = file_entry(puzzle, title=title, source={"series": name}, placement=lambda: Placement(frames))
+    return replace(entry, ladders=lambda: _series_ladders(name), default_ladder="series")
+
+
 def source_kind(path: Path) -> str:
     """Which of ``SOURCES`` a file or folder is."""
     if path.is_dir():
@@ -256,12 +280,14 @@ def source_kind(path: Path) -> str:
 
 
 def open_puzzle(text: str, kind: str | None = None, log: Callable[[str], None] | None = None) -> PuzzleEntry:
-    """A puzzle by its registered name, by its name in the corpus (``pg_3x3x3``) or in the collection (``4x4-mixup``: the states
-    of its solved shape), or from a file or folder of one of the kinds in ``SOURCES``, which is looked for in the current folder
-    and then in the project's."""
+    """A puzzle by its registered name, by its order (``cube-7``, ``minx-9``), by its name in the corpus (``pg_3x3x3``) or
+    in the collection (``4x4-mixup``: the states of its solved shape), or from a file or folder of one of the kinds in
+    ``SOURCES``, which is looked for in the current folder and then in the project's."""
     log = log or (lambda _m: None)
     if text in PUZZLES and kind in (None, "puzzle"):
         return PUZZLES[text]
+    if SERIES.fullmatch(text) and kind in (None, "series"):
+        return _series_entry(text)
     path = next((p for p in (Path(text), ROOT / text, CORPUS / "pg" / f"{text}.json", COLLECTION / f"{text}.npz") if p.exists()),
                 None)
     if path is None:
@@ -324,9 +350,9 @@ class LadderChoice:
 
 def find_ladder(text: str, puzzle: str | None = None, log: Callable[[str], None] | None = None) -> LadderChoice:
     """The ladder a user names: ``maltese`` (a registered puzzle's default ladder), ``maltese:table`` (another of its ladders),
-    ``maltese:shared`` or ``4x4-mixup`` (the ladder of docs/shared_ladders.md, of any puzzle of the collection), a
-    run folder of ``python -m deeprubik auto`` or its ``ladder.json``, or a puzzle of the corpus, ``pg_3x3x3``. ``puzzle`` says
-    which puzzle a run folder is for when the folder does not."""
+    ``minx-9`` (its ladder of docs/series.md), ``maltese:shared`` or ``4x4-mixup`` (the ladder of docs/shared_ladders.md, of
+    any puzzle of the collection), a run folder of ``python -m deeprubik auto`` or its ``ladder.json``, or a puzzle of the
+    corpus, ``pg_3x3x3``. ``puzzle`` says which puzzle a run folder is for when the folder does not."""
     name, _, ladder = text.partition(":")
     if (COLLECTION / f"{name}.npz").exists() and (ladder == "shared" or name not in PUZZLES and not name.startswith("pg_")):
         run = DATA / "auto" / name / "shared_r7"
@@ -335,6 +361,8 @@ def find_ladder(text: str, puzzle: str | None = None, log: Callable[[str], None]
         return LadderChoice(open_puzzle(name, log=log), run=run)
     if name in PUZZLES:
         return LadderChoice(PUZZLES[name], ladder or None)
+    if SERIES.fullmatch(name):
+        return LadderChoice(open_puzzle(name, log=log), ladder or None)
     if (CORPUS / "pg" / f"{text}.json").exists():
         return LadderChoice(open_puzzle(text, log=log), run=CORPUS / "ladders" / text)
     folder = next((p for p in (Path(text), ROOT / text) if p.exists()), None)

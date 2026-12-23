@@ -131,6 +131,13 @@ class _Designer:
         self.kept = np.arange(1, len(self.pool))                 # elements that keep the solved pieces looking solved
         self.weights = np.random.default_rng(5).integers(1, 2**63, size=(model.n, int(self.look.max()) + 2), dtype=np.uint64)
 
+    def assume(self, kinds: Sequence[Kind], price: float = 8.0) -> None:
+        """Take these kinds as solved: every rung from now on keeps them. ``price``: moves to put one of their pieces back."""
+        for k in kinds:
+            self.done[k.index] = list(range(k.n))
+            self.price[k.index] = price
+        self.advance(self.points(self.done), self.seen(self.done))
+
     # -- what a rung sees --------------------------------------------------------------------------------------------
     def seen(self, slots: dict[int, list[int]]) -> np.ndarray:
         """The colour of every sticker, and -1 where only the pieces with homes in ``slots`` are looked at."""
@@ -1118,19 +1125,24 @@ def best_shared(model: PointModel, structure: Structure, normals: np.ndarray | N
 def design_shared(model: PointModel, structure: Structure, normals: np.ndarray | None = None, cfg: SharedConfig | None = None,
                   log: Callable[[str], None] | None = None, order: str = "dear",
                   template: Sequence[str] = TEMPLATE, seen: set | None = None, longest: float = math.inf,
-                  plans: list[RungPlan] | None = None) -> SharedLadder | None:
+                  plans: list[RungPlan] | None = None, given: Callable[[Kind], bool] | None = None) -> SharedLadder | None:
     """The template's ladder for one puzzle. ``normals`` say which way every sticker's place faces (None: colours stand in).
     ``order`` of the kinds within a family: those that are dear to move alone first ("dear"), last ("cheap"), or as found. None:
     ``seen`` already has these rungs, or their solutions are longer than ``longest``. ``plans``: these rungs, not the template's.
+    ``given``: the kinds that are solved before the ladder starts. It has no rungs for them, and its rungs keep them solved.
 
     A rung whose macros cannot do all that is left to do (a parity that the rung before settles, on puzzles that tie different
     pieces together) is solved with the rung before, if the two are not too big for one."""
     cfg, log = cfg or SharedConfig(), log or (lambda text: None)
     d = _Designer(model, structure, normals, cfg, log)
+    before = [k for k in d.kinds if given is not None and given(k)]
+    if before:
+        d.assume(before)
     alone = [float(d.pool.cost[d.pure[k.index][0]]) if len(d.pure.get(k.index, [])) else 1e6 for k in d.kinds]
     alone = {"dear": alone, "cheap": [-x for x in alone], "found": [-k.index for k in d.kinds],
              "back": [k.index for k in d.kinds]}[order]
-    plans = plans or plan_rungs(d.kinds, d.look, d.names, d.together, cfg.first_bits, cfg.macro_bits, template, alone,
+    plans = plans or plan_rungs([k for k in d.kinds if k.index not in d.done], d.look, d.names, d.together,
+                                cfg.kind_bits if before else cfg.first_bits, cfg.macro_bits, template, alone,
                                 cfg.table_bits, cfg.kind_bits)
     plan_key = tuple(tuple(sorted((p.kind, tuple(sorted(p.slots))) for p in plan.parts)) for plan in plans)
     if seen is not None:                                         # tried already?
@@ -1155,7 +1167,7 @@ def design_shared(model: PointModel, structure: Structure, normals: np.ndarray |
             last = plans[i - 1]
             family = "/".join(dict.fromkeys(last.families + plan.families))
             both = [*plans[:i - 1], RungPlan(family, last.parts + plan.parts), *plans[i + 1:]]
-            return design_shared(model, structure, normals, cfg, log, order, template, seen, longest, both)
+            return design_shared(model, structure, normals, cfg, log, order, template, seen, longest, both, given)
         if out.moves > longest:
             log(f"order {order}: longer than the best already")
             return None
