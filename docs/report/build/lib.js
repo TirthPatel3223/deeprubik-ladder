@@ -18,7 +18,7 @@ const setFigDir = (p) => { FIGDIR = p; };
 
 // x^58, 2^{64}, h_k, S_(i+1), G_{k-1}: typeset as real super/subscripts, as LaTeX would.
 const smart = (t) => t.replace(/"([^"]*)"/g, "\u201C$1\u201D").replace(/'/g, "\u2019");
-function plain(text, base, out) {
+function plain(text, { sup, ...base }, out) {          // sup: the size of superscripts, if they carry the result
   text = smart(text);
   const re = /(?<![A-Za-z0-9])([A-Za-z])_(\{[^}]+\}|\([^)]+\)|[A-Za-z0-9]+)|\^(\{[^}]+\}|-?\d+(?:\.\d+)?)/g;
   let last = 0, m;
@@ -29,7 +29,7 @@ function plain(text, base, out) {
       out.push(new TextRun({ text: strip(m[2]), subScript: true, ...base }));
     } else {
       if (m.index > last) out.push(new TextRun({ text: text.slice(last, m.index), ...base }));
-      out.push(new TextRun({ text: strip(m[3]), superScript: true, ...base }));
+      out.push(new TextRun({ text: strip(m[3]), superScript: true, ...base, ...(sup ? { size: sup } : {}) }));
     }
     last = m.index + m[0].length;
   }
@@ -121,7 +121,7 @@ function FIG(name, text, widthIn = 5.9) {
 const NONE = { style: BorderStyle.NONE, size: 0, color: "FFFFFF" };
 const RULE = (sz) => ({ style: BorderStyle.SINGLE, size: sz, color: "000000" });
 
-function cell(text, width, { header = false, first = false, last = false, split = false } = {}) {
+function cell(text, width, { header = false, first = false, last = false, split = false, sup } = {}) {
   return new TableCell({
     width: { size: width, type: WidthType.DXA },
     borders: { left: NONE, right: NONE,
@@ -129,11 +129,11 @@ function cell(text, width, { header = false, first = false, last = false, split 
                bottom: header ? RULE(5) : (last ? RULE(10) : NONE) },
     margins: { top: header ? 60 : (first ? 50 : 20), bottom: header ? 60 : (last ? 60 : 20), left: 80, right: 80 },
     children: String(text).split("\n").map((line) => new Paragraph({ spacing: { after: 0, ...EXACT(11.5) }, keepNext: !last && !split,
-      children: runs(line, { size: 19 }) })),
+      children: runs(line, { size: 19, sup }) })),
   });
 }
 
-function TABLE(text, headers, rows, rel, { split = false } = {}) {
+function TABLE(text, headers, rows, rel, { split = false, sup, block } = {}) {       // block(row): the row starts a block that stays on one page
   if (text) tabN += 1;
   noIndent = false;
   const total = rel.reduce((a, b) => a + b, 0);
@@ -144,7 +144,8 @@ function TABLE(text, headers, rows, rel, { split = false } = {}) {
     borders: { top: NONE, bottom: NONE, left: NONE, right: NONE, insideHorizontal: NONE, insideVertical: NONE },
     rows: [new TableRow({ tableHeader: true, children: headers.map((h, i) => cell(h, widths[i], { header: true })) }),
            ...rows.map((r, k) => new TableRow({ cantSplit: true,
-             children: r.map((c, i) => cell(c, widths[i], { first: k === 0, last: k === rows.length - 1, split })) }))],
+             children: r.map((c, i) => cell(c, widths[i], { first: k === 0, last: k === rows.length - 1, sup,
+               split: block ? k + 1 === rows.length || block(rows[k + 1]) : split })) }))],
   });
   return [...(text ? [caption("Table", tabN, text)] : []), t, new Paragraph({ spacing: { after: 160 }, children: [] })];
 }
