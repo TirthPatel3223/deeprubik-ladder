@@ -39,6 +39,7 @@ class SeriesCommand(Command):
     def arguments(self, ap: argparse.ArgumentParser) -> None:
         ap.add_argument("name", help="cube, minx, or one of them with its order: cube-7, minx-9")
         ap.add_argument("--design", action="store_true", help="design the rungs of the shape's types")
+        ap.add_argument("--split", action="store_true", help="the fallback: large sets of pieces in several rungs, by colour")
         ap.add_argument("--jobs", type=int, default=3, help="processes that design at the same time")
         ap.add_argument("--certify", action="store_true", help="count the states every rung of this order reaches (small orders)")
         ap.add_argument("--networks", metavar="RUN", help="a run folder of another order to take networks from")
@@ -50,10 +51,11 @@ class SeriesCommand(Command):
         if args.design:
             began, parts = time.time(), list(series.parts(shape))
             with ProcessPoolExecutor(args.jobs) as pool:
-                rungs = [r for made in pool.map(series.design_part, [shape] * len(parts), parts) for r in made]
-            print(f"designed in {time.time() - began:.0f} s: {series.save(shape, rungs)}")
+                rungs = [r for made in pool.map(series.design_part, [shape] * len(parts), parts, [args.split] * len(parts))
+                         for r in made]
+            print(f"designed in {time.time() - began:.0f} s: {series.save(shape, rungs, split=args.split)}")
         with user_input():
-            rungs = series.load(shape)
+            rungs = series.load(shape, split=args.split)
         if not n:
             self._types(rungs)
             return OK if all(r.complete for r in rungs) else NEGATIVE
@@ -71,7 +73,7 @@ class SeriesCommand(Command):
         print("every piece moves like one the rungs were proven on" if not wrong else f"NOT covered by the proof: {wrong}")
         good = not wrong and all(r.complete for r in rungs)
         if args.certify:
-            good &= self._certify(args.name)
+            good &= self._certify(args.name, "series_split" if args.split else "series")
         if args.networks:
             self._networks(args.name, args.networks)
         return OK if good else NEGATIVE
@@ -85,10 +87,10 @@ class SeriesCommand(Command):
                   f"{'complete' if r.complete else 'NOT COMPLETE'}")
 
     @staticmethod
-    def _certify(name: str) -> bool:
+    def _certify(name: str, which: str) -> bool:
         entry = open_puzzle(name)
         model = build_point_model(entry.build())
-        ladder = Ladder(model, analyse(model), entry.ladders()["series"], mitm_radius=2, log=lambda _m: None).build()
+        ladder = Ladder(model, analyse(model), entry.ladders()[which], mitm_radius=2, log=lambda _m: None).build()
         certificate = certify_ladder(ladder)
         print(certificate.summary())
         return certificate.verdict == "COMPLETE"

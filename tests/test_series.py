@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 import pytest
@@ -14,14 +15,16 @@ from deeprubik.cli.series import copy_networks
 from deeprubik.ladder import series
 from deeprubik.ladder.ladder import Ladder
 from deeprubik.puzzles.registry import open_puzzle
-from deeprubik.puzzles.series import Series
+from deeprubik.puzzles.series import Series, rotations
 from tests.series_reference import Reference
 from tests.small_nets import make_value
 
 
 @pytest.fixture(scope="module")
 def cube() -> list[series.TypeRung]:
-    return [r for part in series.parts("cube") for r in series.design_part("cube", part)]
+    with ProcessPoolExecutor(3) as pool:
+        parts = list(series.parts("cube"))
+        return [r for made in pool.map(series.design_part, ["cube"] * len(parts), parts) for r in made]
 
 
 def ladder(shape: str, n: int, rungs, cache=None) -> Ladder:
@@ -49,15 +52,34 @@ def test_at_every_order_all_pieces_move_like_those_the_rungs_are_proven_on(shape
 
 
 def test_the_rungs_of_the_cube_are_complete_and_few(cube) -> None:
-    assert [r.name for r in cube] == ["centre-x-0", "centre-t-0", "centre-oblique-0", "outer-0", "outer-1", "wing-0", "wing-1"]
+    assert [r.name for r in cube] == ["centre-x-0", "centre-t-0", "centre-oblique-0", "outer-0", "outer-1", "wing-0"]
+    assert all(min(c) >= 0 for r in cube for c in r.classes.values())        # each solves the whole of its orbit
     assert all(r.complete for r in cube)
     assert len(cube[-1].bridges) == 1                            # the parity that the 4x4x4 is known for
 
 
+def test_the_moves_are_the_same_all_round_the_puzzle(cube) -> None:
+    for r in cube:
+        s, model, _, points = series.part_puzzle("cube", r.part)
+        at = {m: i for i, m in enumerate(s.moves(series.parts("cube")[r.part][1]))}
+        own = np.concatenate([points[x] for x in r.classes])
+        does = lambda w: model.compile([at[f, role + 1, sign] for f, role, sign in w])[own].tobytes()  # noqa: E731, B023
+        mine = {does(w) for w in r.words}
+        assert len(mine) == len(r.words)
+        for g in rotations("cube"):
+            assert {does([(int(g[f]), role, sign) for f, role, sign in w]) for w in r.words} == mine
+        assert {does([(f, role, -sign) for f, role, sign in w[::-1]]) for w in r.words} == mine
+
+
+def test_the_fallback_splits_a_set_by_colour() -> None:
+    wing = series.design_part("cube", "wing", split=True)
+    assert [r.name for r in wing] == ["wing-0", "wing-1"] and all(r.complete for r in wing)
+    assert min(wing[0].classes["wing(1, 2)"]) == -1 and len(wing[1].bridges) == 1
+
+
 def test_the_proof_finds_a_rung_that_lacks_something(cube) -> None:
-    wing = [r for r in cube if r.part == "wing"]
-    bare = [wing[0], series.TypeRung(**{**vars(wing[1]), "bridges": []})]
-    assert series.prove("cube", "wing", bare) == ["complete", "odd states are not reached"]
+    bare = [series.TypeRung(**{**vars(cube[-1]), "bridges": []})]
+    assert series.prove("cube", "wing", bare) == ["odd states are not reached"]
     one = [series.TypeRung(**{**vars(cube[0]), "words": cube[0].words[:4]})]
     assert series.prove("cube", "centre-x", one)[0].startswith("only")
     spoils = [series.TypeRung(**{**vars(cube[1]), "words": [*cube[1].words, [(0, 1, 1)]]})]
@@ -72,7 +94,7 @@ def test_a_rung_is_the_same_graph_at_every_order(cube) -> None:
             parts = [q.goal, q.src, q.lut, q.costs, q.actions.inverse]
             for a, b in zip(parts, first.setdefault(series.type_of(r.spec.name), parts), strict=True):
                 assert np.array_equal(a, b)
-    assert len(first) == 7
+    assert len(first) == 6
 
 
 def test_a_network_of_one_order_serves_another(cube, tmp_path) -> None:

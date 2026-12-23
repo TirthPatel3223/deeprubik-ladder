@@ -40,6 +40,7 @@ from deeprubik.algebra.structure import Structure, analyse
 from deeprubik.ladder.shared import SharedConfig, design_shared
 from deeprubik.ladder.specs import RungSpec
 from deeprubik.puzzles.series import Orbit, Series, rotations
+from deeprubik.updaters.walks import mixing_length
 from deeprubik.utils.paths import DATA
 
 FOLDER = DATA / "series"
@@ -56,6 +57,8 @@ MINX = {"centre-t": (5, (1, 2), (), ("t(2, 3)",)), "centre-x": (5, (1, 2), ("t(2
 # a cube's wings may be left odd, and all short words that keep the rest are even: this one swaps two wings of an edge
 # (r2 B2 U2 l U2 r' U2 r U2 F2 r F2 l' B2 r2, r and l the inner layers beside R and L)
 PARITY = "r r B B U U l U U r' U U r U U F F r F F l' B B r r"
+
+WHOLE = SharedConfig(first_bits=1e9, macro_bits=1e9, kind_bits=1e9)      # no limit on the size of a rung
 
 RoleMove = tuple[int, int, int]                                  # face, role, direction
 
@@ -98,10 +101,11 @@ def part_puzzle(shape: str, part: str) -> tuple[Series, PointModel, np.ndarray, 
     return s, build_point_model(puzzle), stickers, {s.orbits[i].name: at[s.orbits[i].at] for i in chosen}
 
 
-def design_part(shape: str, part: str, cfg: SharedConfig | None = None,
-                log: Callable[[str], None] | None = None) -> list[TypeRung]:
-    """The rungs of one type of piece."""
+def design_part(shape: str, part: str, split: bool = False, log: Callable[[str], None] | None = None) -> list[TypeRung]:
+    """The rungs of one type of piece: one for all of its orbit, on macros that are the same all round the puzzle
+    (``symmetric``). ``split``: the orbit in several rungs, by colour, each under the size limits of ``SharedConfig``."""
     log = log or (lambda text: None)
+    cfg = SharedConfig() if split else WHOLE
     _, depths, before, target = parts(shape)[part]
     s, model, stickers, points = part_puzzle(shape, part)
     solved = np.concatenate([points[x] for x in before]) if before else np.empty(0, dtype=int)
@@ -130,12 +134,104 @@ def design_part(shape: str, part: str, cfg: SharedConfig | None = None,
                    for e in r.spec.settles or []]
         out.append(TypeRung(part, f"{part}-{i}", classes, r.mode, [role(w) for w in r.spec.action_words], r.plan.bits,
                             [role(w) for w in r.spec.bridge_words or []], settles, r.moves, r.parity, r.mixing, r.complete))
-    if shape == "cube" and part == "wing" and not out[-1].complete:
+    if not split:
+        out = [symmetric(shape, r) for r in out]
+    if shape == "cube" and part == "wing":
         add_parity(out)
     for r, verdict in zip(out, prove(shape, part, out), strict=True):
         r.complete = verdict == "complete"
         log(f"{r.name}: {verdict}")
     return out
+
+
+def symmetric(shape: str, rung: TypeRung, most: int = 500) -> TypeRung:
+    """The rung on whole families of macros: a word, all its rotations, and their inverses. No side of the puzzle is then nearer
+    to its solution than another, and a state may be turned round for the network, in training and after. The families are those
+    of the rung's own words; of them, the few (at most ``most`` actions) that promise the shortest solutions, as the designer
+    counts them, and that ``prove`` finds complete."""
+    s, model, _, points = part_puzzle(shape, rung.part)
+    _, depths, *_ = parts(shape)[rung.part]
+    at = {m: i for i, m in enumerate(s.moves(depths))}
+    own = np.unique(np.concatenate([points[x] for x in rung.classes]))
+    index = np.full(model.n, -1)
+    index[own] = np.arange(len(own))
+    goal = np.asarray(model.visible)[own]
+    turns = rotations(shape)
+
+    def does(word: list[RoleMove]) -> np.ndarray:
+        """What a word does to the stickers of the rung."""
+        return index[model.compile([at[f, depths[role], sign] for f, role, sign in word])[own]]
+
+    families: list[tuple[list[list[RoleMove]], np.ndarray]] = []
+    known: set[bytes] = {np.arange(len(own)).tobytes()}
+    for word in sorted(rung.words, key=len):
+        words, tables = [], []
+        for g in turns:
+            turned = [(int(g[f]), role, sign) for f, role, sign in word]
+            for w in (turned, [(f, role, -sign) for f, role, sign in turned[::-1]]):
+                table = does(w)
+                if table.tobytes() not in known:
+                    known.add(table.tobytes())
+                    words.append(w), tables.append(table)
+        if words:
+            families.append((words, np.array(tables)))
+
+    kind = rung.part if rung.part != "outer" else next(iter(rung.classes))
+    sides = {"wing": 2, "edge": 2, "corner": 3}.get(kind, 1)
+    pieces = len(own) // sides
+    twists = sides if kind != "wing" else 1
+    alike = pieces // len(s.faces) if sides == 1 else 1
+    wrong = pieces * (1 - alike / (pieces * twists))             # pieces out of place in a scramble
+
+    def score(chosen: Sequence[int]) -> tuple[float, float, int]:
+        """(what to compare by, the moves of a solution, the random macros after which it is mixed)."""
+        words = [w for i in chosen for w in families[i][0]]
+        tables = np.concatenate([families[i][1] for i in chosen]).astype(np.int64)
+        cost = sum(map(len, words)) / len(words)
+        support = float((goal[tables] != goal).sum(axis=1).mean()) / sides
+        steps = 1.3 * rung.bits / math.log2(len(words))
+        if support < pieces / 2:
+            steps = max(steps, 1.3 * wrong / max(1.7, support - 1))
+        mix = mixing_of(tables, goal)
+        return steps * cost * max(1.0, mix / SharedConfig().mixing), steps * cost, mix
+
+    chosen: list[int] = []
+    best: tuple[float, float, int] | None = None
+    complete = False
+    while True:
+        size = sum(len(families[i][0]) for i in chosen)
+        trials = [(score([*chosen, i]), i) for i, f in enumerate(families) if i not in chosen and size + len(f[0]) <= most]
+        if not trials:
+            break
+        new, i = min(trials)
+        if complete and best is not None and new[0] > 0.97 * best[0]:
+            break
+        chosen, best = [*chosen, i], new
+        words = [w for j in chosen for w in families[j][0]]
+        trial = TypeRung(**{**vars(rung), "words": words, "moves": best[1], "mixing": best[2]})
+        complete = complete or _generates(shape, trial)
+    if best is None or not complete:
+        raise RuntimeError(f"{rung.name}: no {most} macros that are the same all round are enough")
+    return trial
+
+
+def _generates(shape: str, rung: TypeRung) -> bool:
+    """Do the rung's words alone make every even arrangement of its orbit? (``prove`` without the earlier pieces.)"""
+    if rung.part == "outer" and next(iter(rung.classes)) == "corner":        # on its own the part is solved in two rungs
+        edges = np.arange(len(rung.classes["corner"]))
+        before = TypeRung("outer", "outer-0", {"edge": edges.tolist()}, "learned", [], 1.0)
+        return prove(shape, "outer", [before, rung])[1].startswith(("complete", "odd"))
+    return prove(shape, rung.part, [rung])[0].startswith(("complete", "odd"))
+
+
+def mixing_of(tables: np.ndarray, goal: np.ndarray, walks: int = 512, longest: int = 400) -> int:
+    """Random macros after which walks from solved are mixed, as the trainer measures it (``deeprubik.updaters.walks``)."""
+    state, rng = np.tile(goal, (walks, 1)), np.random.default_rng(0)
+    curve = np.empty(longest)
+    for i in range(longest):
+        state = np.take_along_axis(state, tables[rng.integers(len(tables), size=walks)], axis=1)
+        curve[i] = (state == goal).mean()
+    return mixing_length(curve)
 
 
 def add_parity(rungs: list[TypeRung]) -> None:
@@ -144,7 +240,7 @@ def add_parity(rungs: list[TypeRung]) -> None:
     at = {m: i for i, m in enumerate(s.moves(PARTS["wing"][1]))}
     word = [("RLUDFB".index(w[0].upper()), int(w[0].islower()), -1 if w.endswith("'") else 1) for w in PARITY.split()]
     done = np.full(model.n, False)
-    for x, c in rungs[-2].classes.items():
+    for x, c in (rungs[-2].classes.items() if len(rungs) > 1 else ()):
         done[points[x]] = np.asarray(c) >= 0
     for g in rotations("cube"):
         turned = [(int(g[f]), role, sign) for f, role, sign in word]
@@ -178,7 +274,7 @@ def prove(shape: str, part: str, rungs: Sequence[TypeRung]) -> list[str]:
         own = points[x]
         solved = placed.get(x, np.zeros(len(own), dtype=bool))
         open_ = np.unique(own[~solved])
-        inside = all(np.isin(t[open_], open_).all() for t in tables)
+        inside = bool(r.words) and all(np.isin(t[open_], open_).all() for t in tables)
         back = np.full(model.n, -1)
         back[open_] = np.arange(len(open_))
         pieces, t = len(open_) // turns.get(x, 1), turns.get(x, 1)
@@ -204,17 +300,18 @@ def prove(shape: str, part: str, rungs: Sequence[TypeRung]) -> list[str]:
     return out
 
 
-def save(shape: str, rungs: Sequence[TypeRung], folder: Path = FOLDER) -> Path:
+def save(shape: str, rungs: Sequence[TypeRung], folder: Path = FOLDER, split: bool = False) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"{shape}.json"
+    path = folder / f"{shape}{'_split' if split else ''}.json"
     path.write_text(json.dumps([asdict(r) for r in rungs]), encoding="utf-8")
     return path
 
 
-def load(shape: str, folder: Path = FOLDER) -> list[TypeRung]:
-    path = folder / f"{shape}.json"
+def load(shape: str, folder: Path = FOLDER, split: bool = False) -> list[TypeRung]:
+    path = folder / f"{shape}{'_split' if split else ''}.json"
     if not path.exists():
-        raise FileNotFoundError(f"{path}: design the types first (python -m deeprubik series {shape} --design)")
+        raise FileNotFoundError(f"{path}: design the types first "
+                                f"(python -m deeprubik series {shape} --design{' --split' if split else ''})")
     return [TypeRung(**r) for r in json.loads(path.read_text(encoding="utf-8"))]
 
 
@@ -282,12 +379,12 @@ def specs(s: Series, ladder: Sequence[PlacedRung], model: PointModel, structure:
     return out
 
 
-def ladder_of(shape: str, n: int, folder: Path = FOLDER) -> list[RungSpec]:
+def ladder_of(shape: str, n: int, folder: Path = FOLDER, split: bool = False) -> list[RungSpec]:
     """The ladder of ``cube-n`` or ``minx-n`` as rung specifications of its puzzle."""
     s = Series(shape, n)
     puzzle, stickers = s.puzzle()
     model = build_point_model(puzzle)
-    return specs(s, series_ladder(s, load(shape, folder)), model, analyse(model), stickers)
+    return specs(s, series_ladder(s, load(shape, folder, split)), model, analyse(model), stickers)
 
 
 def type_of(rung_name: str) -> str:

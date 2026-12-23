@@ -252,7 +252,12 @@ def file_entry(puzzle: GatherPuzzle, title: str | None = None, source: Mapping[s
 def _series_ladders(name: str) -> dict:
     from deeprubik.ladder.series import ladder_of
     shape, _, n = name.partition("-")
-    return {"series": ladder_of(shape, int(n))}
+    out = {"series": ladder_of(shape, int(n))}
+    try:
+        out["series_split"] = ladder_of(shape, int(n), split=True)
+    except FileNotFoundError:                                    # the fallback is designed only when it is needed
+        pass
+    return out
 
 
 def _series_entry(name: str) -> PuzzleEntry:

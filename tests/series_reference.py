@@ -61,7 +61,7 @@ class Reference:
         few = 4 if r.part.startswith("centre") else 9 if "corner" in r.classes else 6              # the stickers of three pieces
         light = [w for w, bad in zip(words, wrong, strict=True) if 0 < bad <= few]
         if len(light) < 20:                                      # single moves: commutators of up to three with up to three
-            two = [w + v for w in words for v in words]
+            two = [w + v for w in words for v in words] if len(words) <= 60 else []
             three = [w + v for w in two for v in words] if len(words) <= 24 else two
             us, vs = words + two + three, words
             tu, found = np.array([table(w) for w in us]), {}
