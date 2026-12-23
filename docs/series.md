@@ -73,7 +73,8 @@ Also checked:
 - One scramble of 60 n turns was solved at each of cubes 2 to 13 and minxes 2 to 10 with these rungs' words and commutators of them, by a
   search without networks (`tests/series_reference.py`). Its solutions are long: 8076 moves on the petaminx.
 - `certify` (the project's certificate, another argument and another algorithm for the group) finds cube-4, cube-5, cube-6, minx-2 and minx-3
-  COMPLETE. The larger minxes were not run to the end.
+  COMPLETE. minx-4 was stopped after a quarter of an hour, and
+  the larger ones were not tried.
 
 ## What it costs
 
@@ -82,15 +83,15 @@ Also checked:
 | 4x4x4 | 4 | 4 | 4 | 168 | 185 |
 | 5x5x5 | 6 | 6 | 6 | 273 | 252 |
 | 6x6x6 | 9 | 9 | 5 | 548 | 522 |
+| megaminx | 5 | 5 | 5 | 203 | 233 |
 | master kilominx | 10 | 10 | 10 | 531 | 828 |
 | gigaminx | 17 | 17 | 17 | 953 | 1065 |
 | teraminx | 34 | 35 | 20 | 2334 | 2626 |
 | petaminx | 57 | 59 | 20 | 4325 | 4918 |
 
 The present ladders of these puzzles pick other words for every set, so none of their rungs is the same twice. A rung that has to
-be the same everywhere cannot use what is still free at one place in one ladder, which makes the minxes longer: 8 to 14% from
-the gigaminx on, and 56% on the master kilominx, which has no middle line: its
-centres go after one all the same, and its wings after edges it does not have.
+be the same everywhere cannot use what is still free at one place in one ladder, which makes the minxes longer: 12 to 15%, and 56% on
+the master kilominx. That one has no middle line and no edges, but its words keep them all the same.
 
 Even orders have no fixed centres. They are solved to a chosen frame, as if they had them, so their count of states is 24 (cube) or 60
 (minx) times the puzzle's own, and the solver may choose the frame.
